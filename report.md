@@ -682,3 +682,90 @@ harness submits `git diff`.
    on Tillicum, same seed, which the planned Tillicum sweep provides.
 3. **Every earlier A1 number at 32k/64k is a lower bound** on a fair baseline. The v2
    sweep (seeds 1-3, all arms) is what the A1-vs-memory comparison should be built on.
+
+---
+
+## ARM 0 (ReAct / A1) faithfulness check after harness v2 (Dec 1 2026)
+
+### Task overlap: v1 vs v2, Qwen3.5-9B, 64k, same 99 instances
+Three v1 runs (seed 0, step limits 250/500/1000; the limit never binds, max 467 steps)
+and one v2 run (seed 1, dumpling).
+
+| pair | both | only first | only second | McNemar p |
+|---|--:|--:|--:|--:|
+| v1-250 (17) vs v1-500 (19) | 11 | 6 | 8 | 0.79 |
+| v1-250 vs v1-1000 (19) | 10 | 7 | 9 | 0.80 |
+| v1-500 vs v1-1000 | 11 | 8 | 8 | 1.00 |
+| v1-250 vs **v2 (31)** | 11 | 6 | 20 | 0.009 |
+| v1-500 vs **v2** | 14 | 5 | 17 | 0.017 |
+| v1-1000 vs **v2** | 15 | 4 | 16 | 0.012 |
+
+1. **Per-task noise is large even when the total is stable.**
+   - The three v1 runs score 17/19/19, but any two of them agree on only 10-11 solved tasks.
+   - 14-16 tasks flip between two identical-config runs.
+   - Only 7 tasks are solved in all three v1 runs, while 30 are solved at least once.
+2. **v2 keeps what v1 reliably solved and adds new tasks.**
+
+   | how often v1 solved the task | tasks | v2 also solves |
+   |---|--:|--:|
+   | 3 of 3 v1 runs | 7 | 6 |
+   | 2 of 3 | 11 | 7 |
+   | 1 of 3 | 12 | 8 |
+   | never | — | **10** |
+
+3. **The one "always solved" task that v2 lost (django-11066) is a formatting slip, not
+   the harness.** The model submitted the file's contents instead of a `git diff`.
+   - The same slip happens in v1 (1-2 per run) and in v2 (5 per run).
+   - ACM's `submit_patch` tool makes it impossible. See the scaffold row below.
+4. Each v1→v2 gap (16-20 flips, 4-6 against) is outside the v1-vs-v1 flip pattern
+   (about 8 each way, symmetric). Seed and GPU are still mixed in. Tillicum v2 seed 1
+   isolates hardware; seeds 2-3 give the v2 spread.
+
+### Against the paper's claim
+ACM Table 2 (SWE-bench Verified, Qwen3.5-9B, 128k): ReAct **0.489**, ReSum 0.475, ACON 0.480,
+ACE 0.494, ACM Base 0.508, ACM post-trained 0.530. The pages we could read state no
+instance count, trial count or variance for SWE-bench.
+
+| our ARM 0 at 128k | Pass@1 | exits |
+|---|--:|---|
+| v1, 500 steps (350425) | 0.485 | 86 submitted, 9 context overflow |
+| v1, 1000 steps (353105) | 0.434 | 84 submitted, 15 context overflow |
+| v2 | not run yet | |
+
+- The two v1 runs share only 36 solved tasks (12 / 7 flips). So the earlier claim
+  "reproduces ReAct to within 0.004" was one lucky draw. The honest statement is
+  **consistent with 0.489 within run-to-run noise.** 95% CI on one 99-task run is about ±0.10.
+- v2 should score at or above v1 at 128k, because its STOP rescues the 9-15 overflow
+  deaths. A v2 128k ARM 0 run, ideally 3 seeds, is needed before saying "reproduced".
+- **The paper reports no 64k number, so the 19 → 31 result cannot be checked against it.**
+- **Our subset is not representative of Verified.** `mem_subset_99` is the first 99 ids
+  alphabetically: 78 django + 21 astropy, no other repos. ACM's set is unstated (likely
+  all 500). Absolute numbers should be compared with that caveat.
+
+### Differences that remain after v2 (re-audit of `docs/acm_vs_ours.md` against the code)
+Resolved since the Nov 18 audit:
+- **Reasoning in history is faithful.** Qwen3.5's chat template keeps `reasoning_content`
+  for every assistant turn after the last real user message. In our trajectories the
+  only user message is the task (observations are `tool` messages), so all past
+  reasoning is re-rendered.
+- ACM keeps reasoning inline as `<think>` in `content`. The template splits that out and
+  renders it the same way. The prompt the model sees is identical in both setups.
+
+Still different, most important first (* = affects ARM 0):
+
+| # | difference | ACM | ours (v2) | likely effect |
+|---|---|---|---|---|
+| 1* | tool scaffold | `execute_bash`, `str_replace_editor`, `submit_patch` (no args, harness runs `git diff`) | one `bash` tool; submit by echoing a sentinel + `git diff` | non-diff submissions (5/99 in v2) and clumsier edits; largest remaining gap; changing it breaks comparability with all runs |
+| 2* | token marker for ReAct | ReAct gets `[CURRENT CONTEXT TOKEN: N]` too | off for A1/A2 (`MARKER_ALL_ARMS=0`) | one flag; pending decision |
+| 3* | when STOP fires | raw count ≥ 95%; with their local vLLM settings the server rejects the prompt at 87.5% first, so in practice their ReAct may end on overflow | projected count (raw + 8k reserve) ≥ 95%, always fires | ours is the documented intent; theirs may effectively be closer to our v1 |
+| 4* | evaluation set | unstated (likely full 500) | 99 instances, django + astropy only | absolute Pass@1 not directly comparable |
+| 5* | trials | unstated | 1 per run so far; 3 seeds planned | — |
+| 6* | max_new_tokens | 16,384 | 8,192 | deliberate for 32k/64k; could match at 128k |
+| 7* | system / task prompt | SWE prompt not printed in the paper | mini-swe-agent's SWE template + ACM context-window line | unknown |
+| 8* | tool-call parser | `qwen3_xml` | `qwen3_coder` | probably minor; check format-error rates |
+| 9* | sampling | no params sent (model's generation_config) | temp 0.6, top_p 0.95, top_k 20 | probably the same values |
+| 10* | observation truncation / timeout | 300 s, "long output truncated" | mini-swe-agent's own truncation and timeout | unknown size |
+| 11 | A2 kept turns | paper's summary agent keeps none | last 3 turns verbatim | pending decision (`A2_KEEP_LAST_K`) |
+| 12 | summarizer input | reasoning, no commands | reasoning and commands | deliberate, documented "+" |
+
+Items 2, 6, 8 and 9 are flags or config. Items 1, 4 and 5 are design decisions for the advisor.
