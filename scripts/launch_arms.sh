@@ -7,6 +7,11 @@
 #   # top up an existing run (skips instances already in its preds.json):
 #   RESUME=1 OUTPUT_DIR=runs/<existing_dir> INSTANCE_FILE=configs/mem_subset_99.txt \
 #     bash scripts/launch_arms.sh configs/models/qwen35-9b.env summarize
+#   # PACK=1: all given arms in ONE job sharing one vLLM server (v2*/v2.1 only).
+#   # One H200 serves a 9B model to 4x8 agents far below capacity, so this cuts
+#   # GPU-hours ~3x. TASK_TIME_LIMIT (s) caps one task; v2.1 then submits its diff.
+#   PACK=1 HARNESS=v2.1 STEP_LIMIT=500 SEED=1 TASK_TIME_LIMIT=9000 \
+#     INSTANCE_FILE=configs/mem_subset_99.txt bash scripts/launch_arms.sh configs/models/qwen35-9b.env
 #   # single-instance smoke (writes to runs/<tag>_<arm>_smoke):
 #   INSTANCE_IDS=astropy__astropy-13236 bash scripts/launch_arms.sh configs/models/mimo-9b.env acm
 #
@@ -57,11 +62,25 @@ pairs() {
            TEMPERATURE TOP_P TOP_K MIN_P PRESENCE_PENALTY REPETITION_PENALTY SEED \
            ENABLE_THINKING MAX_TOKENS MAX_MODEL_LEN CONTEXT_CAP KEEP_LAST_K \
            INSTANCE_FILE INSTANCE_IDS WORKERS SWEBENCH_SIF_DIR RESUME STEP_LIMIT \
-           HARNESS MARKER_ALL_ARMS MASK_WINDOW; do
+           HARNESS MARKER_ALL_ARMS MASK_WINDOW TASK_TIME_LIMIT; do
     [ -n "${!v:-}" ] && out="${out},${v}=${!v}"
   done
   printf '%s' "$out"
 }
+
+if [ -n "${PACK:-}" ]; then
+  [[ "$HARNESS" == v2* ]] || { echo "PACK=1 needs HARNESS=v2 or v2.1" >&2; exit 1; }
+  # every v2 arm takes SUMMARIZE_AT; @ARM@ is filled in per arm by the slurm script
+  POLICIES="$(IFS=+; echo "${ARMS[*]}")"
+  OUT="${OUTPUT_DIR:-runs/${TAG}-${HARNESS}_@ARM@_s${SEED}_tillicum${SMOKE}}"
+  EXPORTS="ALL$(pairs),MEMORY_POLICIES=${POLICIES},OUTPUT_DIR=${OUT},SUMMARIZE_AT=${SUMMARIZE_AT:-}"
+  # 8 workers per arm, all on one node: more CPU and memory for the containers
+  CPUS="${CPUS:-$((8 * ${#ARMS[@]}))}"; MEM="${MEM:-$((64 * ${#ARMS[@]}))G}"
+  CMD=(sbatch --account=stf --time="${TIME_LIMIT}" --cpus-per-task="$CPUS" --mem="$MEM"
+       --export="${EXPORTS}" scripts/serve_and_run_swebench.slurm)
+  if [ -n "${DRY:-}" ]; then echo "${CMD[*]}"; else echo ">>> submitting ${TAG} / packed ${POLICIES}"; "${CMD[@]}"; fi
+  exit 0
+fi
 
 for ARM in "${ARMS[@]}"; do
   EXTRA=""

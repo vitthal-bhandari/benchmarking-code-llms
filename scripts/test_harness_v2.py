@@ -250,6 +250,12 @@ def main():
           "step-limit run submits its diff instead of LimitsExceeded")
     check(tr["submit_via"] == "step_limit" and tr["n_steps"] == 6, "submit_via = step_limit after 6 steps")
 
+    print("\n[A3 v2.1] per-task time cap reached -> diff salvaged")
+    agent, fake, info, tr = run_arm("acm", "v2.1", {1: edit, 2: resp(tool_calls=bash("sleep 2"))},
+                                    wall_time_limit_seconds=1)
+    check(info.get("exit_status") == "Submitted" and "x = 2" in info.get("submission", "")
+          and tr["submit_via"] == "time_limit", "time-capped run submits its diff (submit_via = time_limit)")
+
     print("\n[A3 v2.1] STOP ignored -> forced harness diff; tools include submit_patch")
     agent, fake, info, tr = run_arm("acm", "v2.1", {1: edit})
     check(fake.agent_requests[0]["tools"] == ["bash", "manage_context", "query_memory", "submit_patch"],
