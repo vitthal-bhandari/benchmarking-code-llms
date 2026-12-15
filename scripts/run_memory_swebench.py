@@ -41,7 +41,7 @@ from minisweagent.run.benchmarks.swebench import (
 from minisweagent.utils.serialize import recursive_merge
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from memory_agent import MemoryAgent, build_system_addendum  # noqa: E402
+from memory_agent import MemoryAgent, build_system_addendum, patch_instance_template_v21  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("run_memory")
@@ -118,8 +118,8 @@ def main():
     ap.add_argument("-c", "--config", action="append", default=[])
     ap.add_argument("--environment-class", default="singularity")
     # memory knobs
-    ap.add_argument("--memory-policy", choices=["none", "summarize", "acm", "acm_nudge"], default="none")
-    ap.add_argument("--harness", choices=["v1", "v2"], default=os.environ.get("HARNESS", "v1"),
+    ap.add_argument("--memory-policy", choices=["none", "summarize", "acm", "acm_nudge", "mask"], default="none")
+    ap.add_argument("--harness", choices=["v1", "v2", "v2.1"], default=os.environ.get("HARNESS", "v1"),
                     help="v1 = all runs before Nov 18 2026; v2 = ACM-faithful (docs/acm_vs_ours.md)")
     ap.add_argument("--marker-all-arms", action="store_true",
                     default=os.environ.get("MARKER_ALL_ARMS", "0") == "1",
@@ -127,6 +127,8 @@ def main():
     ap.add_argument("--context-cap", type=int, default=32000)
     ap.add_argument("--summarize-at", type=int, default=28000)
     ap.add_argument("--keep-last-k", type=int, default=6)
+    ap.add_argument("--mask-window", type=int, default=int(os.environ.get("MASK_WINDOW", 10)),
+                    help="mask policy: tool observations kept verbatim (The Complexity Trap)")
     ap.add_argument("--redo-existing", action="store_true")
     args = ap.parse_args()
 
@@ -159,13 +161,17 @@ def main():
     config.setdefault("agent", {})
     if args.environment_class:
         config.setdefault("environment", {})["environment_class"] = args.environment_class
-    if args.memory_policy == "acm_nudge" and args.harness != "v2":
+    if args.memory_policy == "acm_nudge" and args.harness not in ("v2", "v2.1"):
         ap.error("acm_nudge is a v2 policy; in v1, 'acm' already nudges")
     # v1: ACM addendum on A3 only. v2: context-window line on every arm, plus
     # ACM's memory header and strategy on A3 (build_system_addendum).
     config["agent"]["system_template"] = (config["agent"].get("system_template", "")
                                           + build_system_addendum(args.memory_policy, args.harness,
                                                                   args.context_cap))
+    if args.harness == "v2.1":
+        # submit_patch replaces swebench.yaml's three-step patch.txt submission
+        config["agent"]["instance_template"] = patch_instance_template_v21(
+            config["agent"].get("instance_template", ""))
 
     mem_cfg = {
         "memory_policy": args.memory_policy,
@@ -174,6 +180,7 @@ def main():
         "keep_last_k": args.keep_last_k,
         "harness": args.harness,
         "marker_all_arms": args.marker_all_arms,
+        "mask_window": args.mask_window,
     }
     log.info(f"Running {len(instances)} instances | policy={args.memory_policy} harness={args.harness} "
              f"cap={args.context_cap} summarize_at={args.summarize_at} "

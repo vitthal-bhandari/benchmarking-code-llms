@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Submit the three memory arms (A1 none / A2 summarize / A3 acm) for one model.
+# Submit the memory arms (A1 none / A2 summarize / A3 acm / A4 mask) for one model.
 #
 #   bash scripts/launch_arms.sh configs/models/qwen35-9b.env
 #   bash scripts/launch_arms.sh configs/models/qwen35-9b.env acm      # one arm only
@@ -18,7 +18,7 @@ set -euo pipefail
 
 CFG="${1:?usage: launch_arms.sh configs/models/<model>.env [arm ...]}"
 shift || true
-ARMS=("$@"); [ ${#ARMS[@]} -eq 0 ] && ARMS=(none summarize acm)
+ARMS=("$@"); [ ${#ARMS[@]} -eq 0 ] && ARMS=(none summarize acm mask)
 
 [ -f "$CFG" ] || { echo "no such config: $CFG" >&2; exit 1; }
 # shellcheck disable=SC1090
@@ -28,7 +28,7 @@ set -a; source "$CFG"; set +a
 HARNESS="${HARNESS:-v1}"
 # 1000-step runs at 64k/128k took 9-12 h on one H200 and the old 12 h limit cut two
 # of them short (353103: 48 Timeouts; 353107: 93/99). v2 runs get 24 h by default.
-TIME_LIMIT="${TIME_LIMIT:-$([ "$HARNESS" = v2 ] && echo 24:00:00 || echo 12:00:00)}"
+TIME_LIMIT="${TIME_LIMIT:-$([[ "$HARNESS" == v2* ]] && echo 24:00:00 || echo 12:00:00)}"
 
 TAG="$(basename "$CFG" .env)"
 WORKERS="${WORKERS:-8}"
@@ -57,7 +57,7 @@ pairs() {
            TEMPERATURE TOP_P TOP_K MIN_P PRESENCE_PENALTY REPETITION_PENALTY SEED \
            ENABLE_THINKING MAX_TOKENS MAX_MODEL_LEN CONTEXT_CAP KEEP_LAST_K \
            INSTANCE_FILE INSTANCE_IDS WORKERS SWEBENCH_SIF_DIR RESUME STEP_LIMIT \
-           HARNESS MARKER_ALL_ARMS; do
+           HARNESS MARKER_ALL_ARMS MASK_WINDOW; do
     [ -n "${!v:-}" ] && out="${out},${v}=${!v}"
   done
   printf '%s' "$out"
@@ -69,12 +69,12 @@ for ARM in "${ARMS[@]}"; do
   # their logged config isn't misleading.
   [ "$ARM" = "summarize" ] && [ -n "${SUMMARIZE_AT:-}" ] && EXTRA=",SUMMARIZE_AT=${SUMMARIZE_AT}"
   # v2: the 95% threshold also drives STOP in A1/A3, so every arm gets it.
-  [ "$HARNESS" = "v2" ] && [ -n "${SUMMARIZE_AT:-}" ] && EXTRA=",SUMMARIZE_AT=${SUMMARIZE_AT}"
+  [[ "$HARNESS" == v2* ]] && [ -n "${SUMMARIZE_AT:-}" ] && EXTRA=",SUMMARIZE_AT=${SUMMARIZE_AT}"
   # An explicitly supplied OUTPUT_DIR wins, so RESUME=1 can top up an existing
   # run. Previously this always overwrote it, which silently sent a resume into a
   # brand-new directory instead of the one being resumed.
-  if [ "$HARNESS" = "v2" ]; then
-    OUT="${OUTPUT_DIR:-runs/${TAG}-v2_${ARM}_s${SEED}_tillicum${SMOKE}}"   # slurm appends _<jobid>
+  if [[ "$HARNESS" == v2* ]]; then   # v2 and v2.1
+    OUT="${OUTPUT_DIR:-runs/${TAG}-${HARNESS}_${ARM}_s${SEED}_tillicum${SMOKE}}"   # slurm appends _<jobid>
   else
     OUT="${OUTPUT_DIR:-runs/${TAG}_${ARM}${SMOKE}}"
   fi

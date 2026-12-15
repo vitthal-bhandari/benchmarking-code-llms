@@ -297,7 +297,7 @@ echo ">>> [driver] Model: $AGENT_MODEL_NAME | Slice: $SLICE | Workers: $WORKERS 
   if [ -n "${MEMORY_POLICY:-}" ]; then
     # B2 memory arm: drive via our MemoryAgent instead of stock mini-swe-agent.
     # The context cap is enforced by the vLLM server, so pass MAX_MODEL_LEN=32000
-    # in --export for A1/A2/A3. MEMORY_POLICY = none | summarize | acm.
+    # in --export for A1/A2/A3. MEMORY_POLICY = none | summarize | acm | acm_nudge | mask.
     # Instance selection. Prefer INSTANCE_FILE (a path to a comma/newline list):
     # sbatch --export is itself comma-separated, so an INSTANCE_IDS comma-list
     # passed through --export is truncated to its FIRST id (silent n=1 runs).
@@ -318,7 +318,7 @@ echo ">>> [driver] Model: $AGENT_MODEL_NAME | Slice: $SLICE | Workers: $WORKERS 
       --memory-policy "$MEMORY_POLICY" --harness "${HARNESS:-v1}" "${MARKER_ARGS[@]}" \
       --context-cap "${CONTEXT_CAP:-32000}" \
       --summarize-at "${SUMMARIZE_AT:-28000}" \
-      --keep-last-k "${KEEP_LAST_K:-6}" \
+      --keep-last-k "${KEEP_LAST_K:-6}" --mask-window "${MASK_WINDOW:-10}" \
       --output "$OUTPUT_DIR"
   else
     LITELLM_MODEL_REGISTRY_PATH=configs/registry.json mini-extra swebench \
