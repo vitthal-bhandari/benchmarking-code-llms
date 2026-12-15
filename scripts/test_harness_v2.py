@@ -74,6 +74,8 @@ class FakeLLM:
         if last["role"] == "user" and "must now conclude" in lu or "STOP." in lu:
             if self.on_stop == "submit":
                 return resp(tool_calls=bash("echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT && git diff"))
+            if self.on_stop == "tool":
+                return resp(tool_calls=call("submit_patch", {}))
             return resp(tool_calls=bash("ls"), reasoning="ignoring the stop")
         if last["role"] == "user" and "MUST immediately call manage_context" in lu:
             return resp(tool_calls=call("manage_context", {}), reasoning="compress now")
@@ -87,26 +89,31 @@ class FakeLLM:
 
 def make_repo():
     d = Path(tempfile.mkdtemp(prefix="v2test_"))
-    subprocess.run("git init -q && echo 'x = 1' > a.py && git add a.py && "
+    subprocess.run("git init -q && echo 'x = 1' > a.py && mkdir tests && echo 'y = 1' > tests/test_a.py && "
+                   "git add a.py tests/test_a.py && "
                    "git -c user.email=t@t -c user.name=t commit -qm init", shell=True, cwd=d, check=True)
     return d
 
 
-def run_arm(policy, harness, script, on_stop="ignore", on_nudge="comply", step_limit=40):
+def run_arm(policy, harness, script, on_stop="ignore", on_nudge="comply", step_limit=40, **agent_kw):
     repo = make_repo()
     ma.FORCED_SUBMIT_CMD = f"cd {repo} && echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT && git diff"
+    ma.SUBMIT_DIFF_CMD = ma.SUBMIT_DIFF_CMD.replace("cd /testbed", f"cd {repo}", 1) if "/testbed" in ma.SUBMIT_DIFF_CMD \
+        else __import__("re").sub(r"^cd \S+", f"cd {repo}", ma.SUBMIT_DIFF_CMD)
     fake = FakeLLM(script, on_stop, on_nudge)
     litellm.completion = fake
     ma.litellm.completion = fake
     cfg = get_config_from_spec("swebench.yaml")
     cfg["agent"]["step_limit"] = step_limit
     cfg["agent"]["system_template"] += ma.build_system_addendum(policy, harness, CAP)
+    if harness == "v2.1":
+        cfg["agent"]["instance_template"] = ma.patch_instance_template_v21(cfg["agent"]["instance_template"])
     cfg["model"]["model_name"] = "hosted_vllm/Qwen/Qwen3.5-9B"
     cfg["model"].setdefault("model_kwargs", {})["max_tokens"] = MAXTOK
     model = get_model(config=cfg["model"])
     env = LocalEnvironment(cwd=str(repo), timeout=30)
     agent = ma.MemoryAgent(model, env, memory_policy=policy, context_cap=CAP, summarize_at=SUMMARIZE_AT,
-                           keep_last_k=3, harness=harness, **cfg["agent"])
+                           keep_last_k=3, harness=harness, **agent_kw, **cfg["agent"])
     info = agent.run("Fix the bug in a.py.")
     out = Path(tempfile.mkdtemp()) / "t.traj.json"
     agent.save(out)
@@ -214,6 +221,98 @@ def main():
     check(tr["compress_prompts"] >= 1, "v1 nudges")
     check("Your context window is" not in fake.agent_requests[0]["messages"][0]["content"], "v1 prompt unchanged")
     check(not tr["forced_submit"], "v1 never force-submits")
+
+    edit_test = resp(tool_calls=bash("echo 'y = 2' > tests/test_a.py && echo 'scratch' > repro.py"),
+                     reasoning="touch a test file and a scratch script")
+
+    print("\n[A1 v2.1] submit_patch tool -> harness diff, tests and untracked files left out")
+    agent, fake, info, tr = run_arm("none", "v2.1", {1: edit, 2: edit_test,
+                                                    3: resp(tool_calls=call("submit_patch", {}))})
+    task_msg = fake.agent_requests[0]["messages"][1]["content"]
+    check(fake.agent_requests[0]["tools"] == ["bash", "submit_patch"], "A1 offered bash + submit_patch")
+    check("submit_patch" in task_msg and "patch.txt" not in task_msg, "task prompt: submit_patch replaces patch.txt flow")
+    sub = info.get("submission", "")
+    check(info.get("exit_status") == "Submitted" and "x = 2" in sub and "diff --git" in sub, "diff submitted")
+    check("test_a.py" not in sub and "repro.py" not in sub, "test file and untracked script left out")
+    check(tr["submit_via"] == "submit_patch", "submit_via logged")
+
+    print("\n[A1 v2.1] old echo sentinel with a non-diff payload -> replaced by the harness diff")
+    agent, fake, info, tr = run_arm("none", "v2.1", {1: edit, 2: resp(tool_calls=bash(
+        "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT && cat a.py"))})
+    sub = info.get("submission", "")
+    check(info.get("exit_status") == "Submitted" and sub.startswith("diff --git") and "x = 2" in sub,
+          "non-diff payload replaced by git diff")
+    check(tr["submit_via"] == "sentinel", "submit_via = sentinel")
+
+    print("\n[A2 v2.1] step limit reached with an edit made -> diff salvaged")
+    agent, fake, info, tr = run_arm("summarize", "v2.1", {1: edit}, step_limit=6)
+    check(info.get("exit_status") == "Submitted" and "x = 2" in info.get("submission", ""),
+          "step-limit run submits its diff instead of LimitsExceeded")
+    check(tr["submit_via"] == "step_limit" and tr["n_steps"] == 6, "submit_via = step_limit after 6 steps")
+
+    print("\n[A3 v2.1] STOP ignored -> forced harness diff; tools include submit_patch")
+    agent, fake, info, tr = run_arm("acm", "v2.1", {1: edit})
+    check(fake.agent_requests[0]["tools"] == ["bash", "manage_context", "query_memory", "submit_patch"],
+          "A3 offered 4 tools")
+    stop_msgs = [m for m in agent.messages if (m.get("extra") or {}).get("stop_prompt")]
+    check(stop_msgs and "submit_patch" in stop_msgs[0]["content"], "STOP text points to submit_patch")
+    check(tr["forced_submit"] and tr["submit_via"] == "stop_forced" and "x = 2" in info.get("submission", ""),
+          "forced submit carries the diff")
+    summ = [m for m in agent.messages if m["role"] == "tool" and "[summary_id:" in str(m["content"])]
+    check(all(m["role"] != "user" or "[summary_id" not in str(m["content"]) for m in agent.messages),
+          "no summary inserted as a user message (v1 restart cause)")
+
+    print("\n[A3 v2.1] model obeys STOP via submit_patch")
+    agent, fake, info, tr = run_arm("acm", "v2.1", {1: edit}, on_stop="tool")
+    check(not tr["forced_submit"] and tr["submit_via"] == "submit_patch" and "x = 2" in info.get("submission", ""),
+          "STOP answered with submit_patch")
+
+    print("\n[A4 v2.1 mask] old observations become placeholders; last 3 stay; raw keeps originals")
+    agent, fake, info, tr = run_arm("mask", "v2.1", {1: edit}, step_limit=12, mask_window=3)
+    def tool_contents(msgs):
+        return [str(m["content"]) for m in msgs if m["role"] == "tool"]
+    late = tool_contents(fake.agent_requests[-1]["messages"])
+    n_ph = sum(c.startswith("Old environment output: (") for c in late)
+    check(len(late) > 3 and n_ph == len(late) - 3, f"request {len(fake.agent_requests)}: {n_ph}/{len(late)} masked, last 3 verbatim")
+    check(all(not c.startswith("Old environment output") for c in late[-3:]), "the 3 newest observations are intact")
+    check(not any(str(m.get("content")).startswith("Old environment output") for m in agent.raw_messages),
+          "raw_messages keeps every original observation")
+    check(tr["n_masked"] == n_ph and tr["mask_window"] == 3, "n_masked and mask_window logged")
+    check(fake.agent_requests[0]["tools"] == ["bash", "submit_patch"], "mask arm offered bash + submit_patch")
+    sysmsg = fake.agent_requests[0]["messages"][0]["content"]
+    check(f"Your context window is {CAP} tokens" in sysmsg and "manage_context" not in sysmsg,
+          "mask prompt: window line only, like A1")
+    check(not fake.mem_prompts, "no summarizer calls")
+    check(info.get("exit_status") == "Submitted" and "x = 2" in info.get("submission", ""),
+          f"run ends with the diff (via {tr['submit_via']})")
+
+    print("\n[A4 mask edge cases] SWE-agent LastNObservations rendering")
+    import types
+    def masked(msgs, w):
+        ag = types.SimpleNamespace(messages=msgs, mask_window=w, _n_masked=0)
+        ma.MemoryAgent._mask_observations(ag)
+        return msgs, ag._n_masked
+    def obs(c):
+        return {"role": "tool", "content": c, "tool_call_id": "x"}
+    base = [{"role": "system", "content": "s"}, {"role": "user", "content": "task\nline2"}]
+    m, n = masked(base + [obs("a\nb\n"), obs(""), obs([{"type": "text", "text": "p\nq\nr"}]),
+                          {"role": "user", "content": "Tool call error: format"}, obs("keep1"), obs("keep2")], 2)
+    check(m[2]["content"] == "Old environment output: (2 lines omitted)", "trailing newline: splitlines count (2, not 3)")
+    check(m[3]["content"] == "Old environment output: (0 lines omitted)", "empty output: 0 lines")
+    check(m[4]["content"] == "Old environment output: (3 lines omitted)", "list content: single text part counted")
+    check(m[1]["content"] == "task\nline2" and m[5]["content"].startswith("Tool call error"),
+          "task and format-error user messages never masked or counted")
+    check(m[6]["content"] == "keep1" and m[7]["content"] == "keep2" and n == 3, "last 2 observations kept, 3 masked")
+    m, n = masked(base + [obs(str(i)) for i in range(10)], 10)
+    check(n == 0, "exactly M observations: none masked")
+    m, n = masked(base + [obs(str(i)) for i in range(11)], 10)
+    check(n == 1 and m[2]["content"].startswith("Old environment output") and m[3]["content"] == "1",
+          "M+1 observations: only the oldest masked")
+    two = base + [{"role": "assistant", "content": None}, obs("t1"), obs("t2")] + [obs(str(i)) for i in range(10)]
+    m, n = masked(two, 10)
+    check(n == 2, "two tool results of one turn count as two observations")
+    _, n2 = masked(m, 10)
+    check(n2 == 0, "idempotent: re-running masks nothing new")
 
     print("\n[chat template] Qwen3.5 renders a tool message whose calling turn was dropped")
     tok = agent._get_tokenizer()

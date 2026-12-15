@@ -254,7 +254,7 @@ def build_system_addendum(memory_policy: str, harness: str, context_cap: int) ->
     A3 only. v2: ACM's layout — memory header (A3), context-window line (all
     arms), strategy block (A3)."""
     is_acm = memory_policy in ("acm", "acm_nudge")
-    if harness != "v2":
+    if harness not in ("v2", "v2.1"):
         return ACM_SYSTEM_ADDENDUM if is_acm else ""
     parts = []
     if is_acm:
@@ -342,6 +342,64 @@ STOP_PROMPT_V2 = (
 # (ACM ends the episode after one post-STOP generation regardless).
 FORCED_SUBMIT_CMD = "cd /testbed && echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT && git diff"
 
+# ── harness v2.1 (Dec 15 2026): every submission is a harness-made diff ──
+# Failure taxonomy (report.md, Dec 15): 55 runs submitted text that is not a diff,
+# and memory arms lost 41-54% of their failures to the step cap with edits already
+# made. v2.1 adds ACM's submit_patch tool (App. B.2: no arguments, the harness runs
+# git diff), routes the old echo sentinel through the same diff, and salvages the
+# diff at the step / wall-time limit as SWE-agent's autosubmission does.
+# Test files are left out, as the stock swebench.yaml tells the model to do, so the
+# SWE-bench test patch still applies cleanly on top.
+SUBMIT_DIFF_CMD = ("cd /testbed && echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT && "
+                   "git diff -- . ':(exclude,glob)**/tests/**' ':(exclude,glob)**/test_*.py'")
+
+SUBMIT_PATCH_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "submit_patch",
+        "description": (
+            "Submit your fix. Takes no arguments. The harness runs `git diff` in /testbed and "
+            "submits every change you made to tracked source files (changes to test files are "
+            "left out). Call it once, when you are done: you cannot continue working after it."),
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+}
+
+# Replaces the "## Submission" section of mini-swe-agent's swebench.yaml under v2.1.
+SUBMISSION_SECTION_V21 = """## Submission
+
+When you have completed your work, call the `submit_patch` tool. It takes no arguments.
+The harness runs `git diff` in /testbed and submits all changes to tracked source files
+as your patch. Changes to test files are left out, so edit only the source files the fix
+needs. Do NOT commit your changes. Files you create (reproduction scripts, helpers) are
+untracked and are not submitted, so you do not need to delete them.
+
+You CANNOT continue working on this task after calling `submit_patch`.
+"""
+
+STOP_PROMPT_V21 = (
+    "The task must now conclude. You have reached the context window limit.\n\n"
+    "IMPORTANT: Do NOT run any more exploration or test commands. Call the `submit_patch` "
+    "tool RIGHT NOW to submit your current work. If you have made no edits, call it anyway."
+)
+
+
+# ── A4 observation masking (The Complexity Trap, Lindenbauer et al. 2025) ──
+# Keep the last MASK_WINDOW tool observations verbatim; replace every older one with a
+# one-line placeholder (SWE-agent's LastNObservations wording). No LLM call, nothing is
+# summarised, the model's own reasoning and commands stay. Masking in place equals
+# request-time masking because the window only slides forward; raw_messages keeps the
+# originals. Under v2 / v2.1 the 95% STOP still applies if masking is not enough.
+MASK_PLACEHOLDER = "Old environment output: ({n} lines omitted)"
+
+
+def patch_instance_template_v21(template: str) -> str:
+    """Swap swebench.yaml's three-step patch.txt submission for submit_patch."""
+    new, n = re.subn(r"## Submission\n.*?(?=</instructions>)", SUBMISSION_SECTION_V21, template, flags=re.S)
+    if n != 1:
+        raise ValueError("v2.1: could not find the '## Submission' section in instance_template")
+    return new
+
 # Tool schemas exactly as the paper prints them (App. B.2), "investigation" -> "task".
 MANAGE_CONTEXT_TOOL_V2 = {
     "type": "function",
@@ -405,7 +463,8 @@ def _install_memory_tools(model, mem_tools=None):
     error semantics are unchanged."""
     from minisweagent.models.utils.actions_toolcall import parse_toolcall_actions
 
-    tools = [BASH_TOOL, *(mem_tools or MEM_TOOLS)]
+    tools = [BASH_TOOL, *(MEM_TOOLS if mem_tools is None else mem_tools)]
+    extra_names = {t["function"]["name"] for t in tools[1:]}
     base = type(model)
     if getattr(base, "_acm_memory_tools", False):
         return model
@@ -430,7 +489,7 @@ def _install_memory_tools(model, mem_tools=None):
                     template_kwargs=tmpl_kwargs)
             actions = []
             for tc in tool_calls:  # preserve the model's ordering
-                if tc.function.name in MEM_TOOL_NAMES:
+                if tc.function.name in extra_names:
                     try:
                         args = json.loads(tc.function.arguments or "{}")
                     except Exception:
@@ -464,19 +523,27 @@ class MemoryAgent(DefaultAgent):
         force_frac: float = 0.95,   # ACM's threshold (runner.py:930)
         harness: str = "v1",        # v1 = every run up to Nov 2026; v2 = docs/acm_vs_ours.md
         marker_all_arms: bool = False,  # v2: also show A1/A2 the token marker (ACM's ReAct gets it)
+        mask_window: int = 10,      # A4 mask: observations kept verbatim (Complexity Trap: M = 10, unverified)
         **kwargs,
     ):
         super().__init__(model, env, **kwargs)  # memory_* are captured here, not passed to AgentConfig
         # acm_nudge = ACM + the scaling-mode compress nudge (what v1 called "acm").
         self.is_acm = memory_policy in ("acm", "acm_nudge")
         self.harness = harness
-        self.v2 = harness == "v2"
+        self.v2 = harness in ("v2", "v2.1")   # v2.1 keeps every v2 behaviour
+        self.v21 = harness == "v2.1"          # + submit_patch, harness-made diffs, step-limit salvage
         self.nudge = memory_policy == "acm_nudge" or (memory_policy == "acm" and not self.v2)
         self.marker_on = self.is_acm or (self.v2 and marker_all_arms)
         self._mem_tools = MEM_TOOLS_V2 if self.v2 else MEM_TOOLS
         self.memory_policy = memory_policy
-        if self.is_acm:
-            _install_memory_tools(model, self._mem_tools)
+        # extra tools beyond bash, in the order the model sees them
+        self._extra_tools = ((list(self._mem_tools) if self.is_acm else [])
+                             + ([SUBMIT_PATCH_TOOL] if self.v21 else []))
+        if self._extra_tools:
+            _install_memory_tools(model, self._extra_tools)
+        self.mask_window = mask_window
+        self._n_masked = 0        # A4: observations replaced by the placeholder
+        self._submit_via = None   # v2.1: submit_patch | sentinel | stop_forced | step_limit | time_limit
         self.context_cap = context_cap
         self.summarize_at = summarize_at
         self.keep_last_k = keep_last_k
@@ -610,7 +677,7 @@ class MemoryAgent(DefaultAgent):
     def _tools_for_counting(self) -> list[dict]:
         """The tool schemas count toward the prompt, so A3 must include its two
         extra tools or every threshold is computed against the wrong budget."""
-        return [BASH_TOOL, *self._mem_tools] if self.is_acm else [BASH_TOOL]
+        return [BASH_TOOL, *self._extra_tools]
 
     def _projected(self, messages: list[dict]) -> int:
         """count + output reservation = a conservative upper bound on the next
@@ -799,8 +866,8 @@ class MemoryAgent(DefaultAgent):
         if self._stop_prompted:
             return
         self.logger.warning(f"[{self.harness}] {why} — escalating to STOP_PROMPT")
-        self.add_messages({"role": "user", "content": STOP_PROMPT_V2 if self.v2 else STOP_PROMPT,
-                           "extra": {"stop_prompt": True}})
+        stop = STOP_PROMPT_V21 if self.v21 else STOP_PROMPT_V2 if self.v2 else STOP_PROMPT
+        self.add_messages({"role": "user", "content": stop, "extra": {"stop_prompt": True}})
         self._stop_prompted = True
         self._stop_call = self.n_calls + 1   # the generation that answers the STOP
 
@@ -810,13 +877,52 @@ class MemoryAgent(DefaultAgent):
         from minisweagent.exceptions import Submitted
         self.logger.warning(f"[{self.harness}] STOP ignored — harness submits git diff")
         self._forced_submit = True
+        if self.v21:
+            self._submit_diff("stop_forced")
         self.env.execute({"command": FORCED_SUBMIT_CMD})  # raises Submitted on success
         raise Submitted({"role": "exit", "content": "",
                          "extra": {"exit_status": "Submitted", "submission": ""}})
 
+    def _submit_diff(self, via: str):
+        """v2.1: end the episode with the harness-made diff (SUBMIT_DIFF_CMD). The
+        environment raises Submitted when the first output line is the sentinel."""
+        from minisweagent.exceptions import Submitted
+        self._submit_via = via
+        out = self.env.execute({"command": SUBMIT_DIFF_CMD})  # raises Submitted on success
+        # only reached if the command failed (nonzero exit): record an empty patch
+        self.logger.error(f"[v2.1] submit via {via} failed: {str(out.get('output'))[:300]}")
+        raise Submitted({"role": "exit", "content": "",
+                         "extra": {"exit_status": "Submitted", "submission": ""}})
+
+    def _mask_observations(self) -> None:
+        """A4: replace tool observations older than the last mask_window with a placeholder."""
+        obs = [m for m in self.messages if m.get("role") == "tool"]
+        for m in obs[:max(0, len(obs) - self.mask_window)]:
+            if (m.get("extra") or {}).get("masked"):
+                continue
+            text = m.get("content")
+            if isinstance(text, list):  # SWE-agent's _get_content_text: single text part
+                text = (text[0] or {}).get("text", "") if text else ""
+            text = text if isinstance(text, str) else str(text or "")
+            # exact SWE-agent rendering (history_processors.py LastNObservations)
+            m["content"] = MASK_PLACEHOLDER.format(n=len(text.splitlines()))
+            m.setdefault("extra", {})["masked"] = True
+            self._n_masked += 1
+
     def query(self) -> dict:
         if self._stop_call is not None and self.n_calls >= self._stop_call:
             self._force_submit()
+        if self.v21:
+            # mini-swe-agent raises LimitsExceeded / TimeExceeded here with an empty
+            # submission. v2.1 submits the current diff instead (SWE-agent autosubmits).
+            cfg = self.config
+            if 0 < cfg.step_limit <= self.n_calls:
+                self.logger.warning(f"[v2.1] step limit {cfg.step_limit} reached — harness submits git diff")
+                self._submit_diff("step_limit")
+            if 0 < cfg.wall_time_limit_seconds <= int(time.time() - self._start_time):
+                self._submit_diff("time_limit")
+        if self.memory_policy == "mask":  # after the limit checks, before the 95% STOP check
+            self._mask_observations()
         if self.memory_policy == "summarize" and self._projected(self.messages) >= self.summarize_at:
             end = self._compressible_tail_boundary(since=2)
             if end > 2:
@@ -910,7 +1016,7 @@ class MemoryAgent(DefaultAgent):
                              ("manage_context" if (a.get("command") or "").strip() == "manage_context"
                               else "query_memory" if (a.get("command") or "").startswith("query_memory")
                               else "bash")] += 1
-        if not self.is_acm:
+        if not self.is_acm and not self.v21:
             out = super().execute_actions(message)
             self._record_obs(out)
             return out
@@ -919,13 +1025,16 @@ class MemoryAgent(DefaultAgent):
             cmd = (action.get("command") or "").strip()
             tool = action.get("mem_tool")          # set when it arrived as a real tool call
             args = action.get("mem_args") or {}
-            if tool == "manage_context" or cmd == "manage_context":
+            if tool == "submit_patch":
+                self._submit_diff("submit_patch")
+            elif not self.is_acm:
+                outputs.append(self._exec_bash(action))
+            elif tool == "manage_context" or cmd == "manage_context":
                 outputs.append(self._handle_manage_context_v2() if self.v2 else self._handle_manage_context())
             elif tool == "query_memory" or cmd.startswith("query_memory"):
                 outputs.append(self._handle_query_memory(cmd, args))
             else:
-                out = self.env.execute(action)
-                out = dict(out)
+                out = dict(self._exec_bash(action))
                 if not self.v2:  # v2 marks only the latest tool message, at query time
                     out["output"] = (out.get("output") or "") + _memory_marker(self._projected(self.messages))
                 outputs.append(out)
@@ -936,6 +1045,18 @@ class MemoryAgent(DefaultAgent):
             self._boundary_after_obs = False
         self._record_obs(msgs)
         return msgs
+
+    def _exec_bash(self, action: dict) -> dict:
+        """Run one bash action. Under v2.1 the echo-sentinel submission still ends the
+        episode, but what gets submitted is the harness-made diff, not whatever the
+        model printed after the sentinel (the source of every non-diff submission)."""
+        if not self.v21:
+            return self.env.execute(action)
+        from minisweagent.exceptions import Submitted
+        try:
+            return self.env.execute(action)
+        except Submitted:
+            self._submit_diff("sentinel")
 
     def _obs(self, text: str, returncode: int = 0) -> dict:
         """Synthetic observation matching env.execute's shape. Must carry an
@@ -1144,6 +1265,9 @@ class MemoryAgent(DefaultAgent):
             "nudge": self.nudge,
             "marker_on": self.marker_on,
             "forced_submit": self._forced_submit,
+            "submit_via": self._submit_via,
+            "mask_window": self.mask_window if self.memory_policy == "mask" else None,
+            "n_masked": self._n_masked,
             "summary_parse_fail": self._summary_parse_fail,
             "n_raw_messages": len(self.raw_messages),
             "saved_at": time.time(),

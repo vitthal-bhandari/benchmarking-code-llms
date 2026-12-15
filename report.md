@@ -477,7 +477,7 @@ Pass@1 pending Klone scoring; submissions and trajectory metrics below.
 
 1. **The benefit of context management is monotone in budget tightness and
    changes sign.** It is worth 18x at 32k, 2x at 64k, and is actively harmful at
-   128k. A single operating point cannot show this, and ACM report only the
+   128k. *(Dec 8 2026: the 128k harm does not survive a second run; see "Headroom check".)* A single operating point cannot show this, and ACM report only the
    128k end, where their own measured gap is +0.019.
 2. **Pipeline validation.** Our 128k baseline is 0.485 against their reported
    ReAct 0.489 on the same model and benchmark. Reproducing their baseline to
@@ -769,3 +769,248 @@ Still different, most important first (* = affects ARM 0):
 | 12 | summarizer input | reasoning, no commands | reasoning and commands | deliberate, documented "+" |
 
 Items 2, 6, 8 and 9 are flags or config. Items 1, 4 and 5 are design decisions for the advisor.
+
+---
+
+## Headroom check: is there anything to learn about *when* to manage context? (Dec 8 2026)
+
+Question for the internship proposal: before training a model to be proactive, is there
+measurable headroom in choosing between "manage" and "don't manage" (A1 / A2 / A3),
+beyond run-to-run noise? Script: `scripts/analyze_headroom.py` (no GPU; reads
+`logs/apptainer_eval/`). Qwen3.5-9B, harness v1, two replicate runs per arm per budget
+(s500 + s1000 at 32k/128k, s250 + s500 at 64k). 128k uses the 93 tasks scored in every
+run (353107 is missing 6); 64k A2 353103 is excluded (wall-clock limit).
+
+### Resolved per run
+
+| budget | A1 | A2 | A3 | pooled A1 / A2 / A3 |
+|---|---|---|---|---|
+| 32k (n=99) | 2 / 4 | 36 / 41 | 27 / 33 | 0.030 / 0.389 / 0.303 |
+| 64k (n=99) | 17 / 19 / 19 | 37 / 36 | 30 / 38 / 50 | 0.182 / 0.369 / 0.343 (sets 1-2) |
+| 128k (n=93) | 47 / 42 | 39 / 48 | 43 / 47 | 0.478 / 0.468 / 0.484 |
+
+### Finding 1: the naive oracle is mostly re-roll luck
+"Solved by any arm" looks like large headroom: 40-48 vs ~38 at 32k, 49-52 vs ~37 at 64k,
+58-60 vs ~45 at 128k. But a **second run of the best arm** recovers as much as, or more
+than, a run of a different arm:
+
+| budget | best arm (mean) | + 2nd run of best arm | + one A1 run | + one A2/A3 run |
+|---|--:|--:|--:|--:|
+| 32k | A2 (38.5) | **+10.5** | +0.2 | A3: +5.8 |
+| 64k | A2 (36.5) | **+15.5** | +3.7 | A3: +15.2 |
+| 128k | A3 (45.0) | **+11.0** | +9.5 | A2: +10.8 |
+
+At 32k and 64k, A1 solves **zero** tasks that neither A2 run solved. Other arms add
+nothing a re-roll would not.
+
+### Finding 2: a per-task "which arm" router has no out-of-sample value
+Choose the arm per task on one replicate set, score it on the other (both directions),
+against the best fixed arm chosen the same way. Paired bootstrap over tasks, 5,000 draws.
+
+| budget | router | best fixed arm | gain [95% CI] |
+|---|--:|--:|---|
+| 32k | 38.0 | 38.5 | −0.005 [−0.030, +0.025] |
+| 64k | 31.5 | 33.0 | −0.015 [−0.066, +0.020] |
+| 128k | 44.0 | 40.5 | +0.038 [−0.016, +0.065] |
+
+The 128k "gain" comes from the fixed arm being picked on a noisy draw (A1 47 → 42), not
+from per-task structure. With two draws per task this test can only rule out large
+effects (roughly > +0.05-0.07).
+
+### Finding 3: the "memory hurts at 128k" result was noise
+A one-arm-per-budget router (A2 at 32k/64k, A1 at 128k) scores 0.386 out of sample vs
+0.408 for A2 everywhere. Pooled over both runs, the three arms are tied at 128k
+(0.478 / 0.468 / 0.484). The sign change reported in the cap sweep came from a single
+draw (A1 48 vs A2 39 in set 1; A1 43 vs A2 48 in set 2).
+
+### What this means for the proposal
+1. **"Learn when to manage, including when not to" has no support at the harness level.**
+   Memory is clearly better than none when the budget binds (32k; 64k under v1, partly
+   because v1 A1 has no graceful stop: v2 A1 = 31). When it doesn't bind, nothing matters.
+   That is a step function in budget, which a fixed threshold already captures.
+2. **The reliably real effect is mechanism, not proactivity**: at 32k, forced compression
+   (A2) beats nudged compression (A3), 0.389 vs 0.303 pooled. The model still never
+   compresses voluntarily.
+3. **The large headroom is consistency.** A second run of the *same* arm adds 10-16 tasks
+   (+0.11 to +0.16). Pass@2 ≫ Pass@1 is where on-policy RL / self-distillation from a
+   successful sibling run (SDPO-style) has signal. Whether context management is part of
+   *why* siblings differ is untested: compare compression count and timing between passing
+   and failing runs of the same task, same arm.
+4. **Not measured here:** headroom in *compression timing* within an arm (compress at turn
+   t vs t'). Arms vary policy, prompt and mechanism together. Timing headroom needs
+   forked rollouts from saved states.
+5. **Limits:** 2 replicates, 99 django/astropy tasks, and replicate sets differ in step
+   limit. The CIs above are for this subset only.
+
+## Sibling check: do passing and failing reruns differ in context management? (Dec 8 2026)
+
+Follow-up to the headroom check. Most headroom is re-roll variance, so: when the *same*
+setup passes a task in one run and fails it in another, is context management part of
+the difference? Script: `scripts/analyze_siblings.py`. Same runs as the headroom check.
+For each (budget, arm), the "mixed" tasks are those that passed in some reruns and failed
+in others (4–43 per cell, 187 task-cells in total). Comparison is paired within task
+(mean over passing runs minus mean over failing runs), with a sign test.
+
+### Pooled across all 9 cells (sign test on task-cells; cells share tasks, so p is indicative)
+
+| feature | pass > fail | pass < fail | p | reading |
+|---|--:|--:|--:|---|
+| step of first compression | 38 | 41 | 0.82 | **timing does not differ** |
+| compressions per 100 steps | 52 | 52 | 1.00 | **rate does not differ** |
+| compressions (count) | 34 | 57 | 0.02 | only because failing runs are longer |
+| steps | 78 | 109 | 0.03 | failing runs run longer |
+| context growth per step before 1st compression | 102 | 85 | 0.24 | verbosity does not differ |
+| re-issue after compression (info-loss proxy) | 30 | 41 | 0.24 | no clear difference |
+| share of exactly repeated commands | 71 | **116** | **0.001** | **failing runs loop more** |
+
+Per cell, the only nominally significant results are at 64k A3 (repeat share p = 0.014,
+re-issue p = 0.019). Neither survives correction for the 81 tests.
+
+### Findings
+1. **Whether a rerun succeeds has nothing to do with when or how often it compresses.**
+   First-compression step and compressions per step are balanced between passing and
+   failing siblings, in every cell that compresses.
+2. **Compression does not visibly destroy needed information.** After a compression, the
+   next 10 commands repeat something from the compressed span 10–15% of the time. The
+   general repeat rate is 22–37%. Passing and failing runs do not differ.
+3. **What separates them is looping and wrong answers.**
+   - Failing siblings repeat earlier commands more often (pooled p = 0.001). Part of this
+     is mechanical, since longer runs have more chances to repeat.
+   - Failing runs usually end by **submitting a wrong patch**: 15–17 of 19–22 failures at
+     128k, 13 of 20 at 64k A2, 9 of 21 at 32k A2.
+   - Failures by running out of steps or context are the second path. They dominate only
+     where v1 has no graceful stop (64k A1: 29 of 35).
+4. **Heuristic limit:** "modified a file before the first compression" is ~1.0 for both
+   groups, so a regex for edits cannot tell whether the fix was found before memory was
+   needed. It needs a `git diff` replay at the compression step.
+
+### What this means for the proposal
+- At 9B on these tasks, the variance a sibling-distillation method would harvest is
+  **problem-solving variance (looping, wrong fixes), not context-management variance**.
+  A self-distillation project would still have signal. A claim that it teaches
+  *proactive context management* would not be supported by these runs.
+- Proactivity that does correlate with success here is **noticing you are stuck**
+  (repeated commands) and changing course or verifying before submitting. That is
+  measurable from existing logs, and the repeat rate is a dense per-turn signal.
+- Still untested: forked rollouts (compress at turn t vs t′) and tasks with tighter
+  budgets or longer horizons, where memory may matter more than on django/astropy.
+
+## What fills a coding agent's context? (Dec 8 2026)
+
+Script: `scripts/analyze_context_composition.py`. Qwen3.5-9B, 128k, A1 (no memory, so the
+full history is intact), both reruns, 198 runs. Shares are by characters, not tokens.
+
+| measure | mean | median |
+|---|--:|--:|
+| tool outputs as a share of context (the rest is the model's reasoning and commands) | 0.55 | 0.55 |
+| share of tool output from an exact repeat of an earlier command | 0.33 | 0.29 |
+| share of tool output from test or reproduction runs | 0.17 | 0.13 |
+| share of tool output from commands naming a file the final patch changed (159 runs with a source patch) | 0.46 | 0.45 |
+
+1. About half the context is tool output. In a coding agent, most of that output can be
+   **regenerated from the repository**: a third comes from re-running a command already
+   run, and a sixth is test or reproduction output that the next run supersedes.
+2. More than half of the tool output concerns files the final patch never touches. "Which
+   observations mattered" can be labelled automatically from the code, with no LLM judge.
+3. The other half of the context is the model's own reasoning. That part *cannot* be
+   regenerated, which is where summarising (ACM's `manage_context`, our A2) earns its keep.
+4. Heuristics: repeat = identical command string; test = regex on the command; patched =
+   the command names the file. Character shares overstate long log outputs relative to
+   tokens.
+
+## Fidelity table and failure taxonomy (Dec 15 2026)
+
+Goal: list the flaws of each baseline as measured numbers before proposing anything.
+Script: `scripts/analyze_failures.py` (writes `results/failure_taxonomy.jsonl`, one row per
+run and task). It joins three raw sources per run: the agent's full message history
+(`raw_messages.json`, `memory_trace.json`), the grader's per-test verdicts (`report.json`)
+and the gold patch from SWE-bench Verified. 21 Qwen3.5-9B runs, 20 on harness v1 and one
+on v2 (64k A1, seed 1).
+
+### Fidelity: how close each baseline is to its source
+
+ACM details are in `docs/acm_vs_ours.md` and the Dec 1 re-audit above. This table is the
+one-line summary per baseline, plus one gap found today.
+
+| baseline | source | what the source does | ours v1 (all runs but one) | ours v2 | still open |
+|---|---|---|---|---|---|
+| A1 ReAct | ACM paper App. A and repo | full history; STOP at 95%; told the window size | no STOP, no window line, so it dies on overflow with no patch | faithful on these points | tool scaffold (`submit_patch`), token marker for ReAct, 99-task django/astropy subset |
+| A2 summary | ACM's Summary Agent (ReSum, ACON); also Codex-style summary (CLM's baseline) | harness summarises at a fixed threshold (90% in ACM Fig. 1) and drops **all** earlier messages | 95%, keeps the last 3 turns, re-summarises the old summary | same, plus reasoning and commands in the summariser input | `A2_KEEP_LAST_K` 3 vs 0 undecided; observation masking (The Complexity Trap) is a different baseline we have not run |
+| A3 ACM | ACM paper and repo | agent calls `manage_context` and `query_memory`; summary returned as the tool result; STOP at 95% | summary inserted as a user message, which makes the model restart; 3 forced compress nudges | faithful (summary as tool result, STOP, repo prompts) | scaffold; ACM never released its SWE-bench code |
+| all arms | SWE-agent autosubmits `git diff` when a run hits a limit | | **no salvage at the step limit**: the run ends with no patch | v2 salvages at the context limit only | **new gap, fix before more runs** (see Flaw 2) |
+
+### Primary outcome per failed run
+
+Codebook (first match wins). OVERFLOW: context ran out before a fix existed (v1 crash, or v2
+STOP with an empty diff). STEP_LIMIT: hit the step cap without submitting. FORMAT: could not
+emit a valid tool call. BAD_SUBMIT: submitted text that is empty, not a diff or does not
+apply. WRONG_FILE: the patch applies but touches no gold source file. WRONG_FIX: touches a
+gold file, a FAIL_TO_PASS test still fails. REGRESSION: breaks a PASS_TO_PASS test.
+
+Share of failed runs, pooled over reruns (v1 unless marked):
+
+| budget, arm | failed runs | OVERFLOW | STEP_LIMIT | FORMAT | BAD_SUBMIT | WRONG_FILE | WRONG_FIX | REGRESSION |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| 32k A1 | 192 | **1.00** | 0 | 0 | 0 | 0 | 0 | 0 |
+| 32k A2 | 121 | 0.02 | **0.54** | 0.02 | 0.07 | 0.05 | 0.17 | 0.13 |
+| 32k A3 | 138 | **0.53** | 0.21 | 0 | 0.03 | 0.01 | 0.14 | 0.07 |
+| 64k A1 | 242 | **0.82** | 0.02 | 0 | 0.02 | 0.01 | 0.09 | 0.04 |
+| 64k A1 v2 | 68 | **0.53** | 0 | 0 | 0.07 | 0.01 | 0.18 | 0.21 |
+| 64k A2 | 101 | 0 | **0.41** | 0.04 | 0.12 | 0.03 | 0.22 | 0.19 |
+| 64k A3 | 179 | 0.08 | **0.47** | 0.02 | 0.06 | 0.03 | 0.20 | 0.15 |
+| 128k A1 | 107 | 0.22 | 0.02 | 0.02 | 0.10 | 0.07 | 0.30 | 0.27 |
+| 128k A2 | 111 | 0 | 0.14 | 0.03 | 0.12 | 0.11 | 0.28 | 0.32 |
+| 128k A3 | 102 | 0.01 | 0.19 | 0.04 | 0.13 | 0.07 | 0.29 | 0.27 |
+
+Step caps differ by run batch (344xx: 250, 350xx: 500, 353xx and v2: 1000), so STEP_LIMIT
+shares are highest in the low-cap batches.
+
+### Flaws, as measured
+
+1. **ReAct runs out of context before it writes a fix (A1, 32k and 64k).** In v2 at 64k, the
+   95% STOP fired in 51 of 99 runs, and **36 of those had an empty diff**: the agent was still
+   exploring when the window filled. v2's graceful stop rescues runs that already have a fix
+   (19 → 31 resolved), but it cannot rescue exploration that does not fit.
+2. **Memory arms do not converge: they hit the step limit instead (A2, A3 at 32k and 64k).**
+   This is 41 to 54% of their failures. These runs compress many times (median 18
+   compressions at 32k A2) and keep exploring. **Most had already edited the repository**
+   (51 of 65 at 32k A2, 52 of 84 at 64k A3), but the harness ends the run with no patch.
+   Two causes are mixed here: a harness gap (no salvage at the step limit, unlike SWE-agent)
+   and a real memory flaw (after many summaries the agent drifts or loops instead of
+   finishing). Three tails read by hand show both: a run still running `git log` and `find`
+   at step 1000 after 22 compressions; a run re-reading the same 12 lines six times in a
+   row; and a run that wandered from the masked-array helpers to FITS code.
+3. **v1 ACM restarts after every compression.** In 130 of 133 compressed A3 failures at 32k
+   and 125 of 143 at 64k, the first reasoning after a compression starts over ("Let me start by
+   exploring"). This is the known v1 bug (summary inserted as a user message). v2 fixes the
+   mechanism, but no v2 ACM run exists yet to confirm the restart rate drops.
+4. **Submission format slips are a steady 2 to 13% of failures.** 55 of the 82 BAD_SUBMIT
+   runs submitted something that is not a diff (often the file contents or a prose summary).
+   ACM's `submit_patch` tool makes this impossible. This is a scaffold flaw, not memory.
+5. **At 128k, failures are about reasoning, not memory.** WRONG_FIX plus REGRESSION is 57 to
+   60% of failures in every arm. Overflow is gone for A2 and A3 and is 22% for v1 A1, which
+   v2's STOP should remove. No memory method can fix a wrong patch.
+
+### Hypotheses this refutes
+
+- **"Summaries lose the location of the bug."** The agent opened a gold file before its first
+  compression and then patched the wrong file in only 2 to 4 failures per cell (out of 22 to
+  143 compressed failures). Losing localisation is rare.
+- **"Compression causes re-fetching."** In the 15 commands after a compression, 11 to 26% are
+  exact repeats of an earlier command. In 15-command windows with no compression nearby, the
+  rate is 35 to 59%. So agents repeat themselves a lot, but compressions do not cause it.
+  Caveat: the control windows sit later in the run on average, which inflates their rate.
+
+### What this means
+
+- At 32k and 64k, memory decides whether the agent **finishes**, not whether its fix is
+  right. The two biggest failure classes (overflow before a fix, and no convergence after
+  many compressions) are both about finishing.
+- At 128k, the remaining failures are wrong patches. Memory methods will not move 128k much.
+  That fits the earlier finding that the arms tie at 128k.
+- Three of the five flaws are partly harness gaps: no salvage at the step limit, no
+  `submit_patch`, and the v1 restart. A fair comparison of memory methods needs those fixed
+  first, or the comparison measures the harness.
+- Heuristic caveats: "edited" is a regex over commands (sed -i, redirects into /testbed,
+  python writes), so it is approximate. "Opened a gold file" counts any command that names
+  the file. Restart is a regex on the first reasoning after a compression.

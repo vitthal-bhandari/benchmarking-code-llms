@@ -14,7 +14,7 @@
 # Run it under tmux (see scripts/dumpling_queue.sh); there is no scheduler to restart it.
 # =============================================================================
 set -euo pipefail
-CFG="${1:?usage: dumpling_run.sh configs/models/<model>.env <none|summarize|acm|acm_nudge>}"
+CFG="${1:?usage: dumpling_run.sh configs/models/<model>.env <none|summarize|acm|acm_nudge|mask>}"
 ARM="${2:?arm}"
 cd "$(dirname "$0")/.."
 PROJECT_DIR="$PWD"
@@ -121,6 +121,7 @@ API_OVERRIDE="configs/api_override_${RUN_ID}.yaml"
     --environment-class "$ENV_CLASS" --workers "$WORKERS" \
     --memory-policy "$ARM" --harness "$HARNESS" "${MARKER_ARGS[@]}" \
     --context-cap "${CONTEXT_CAP:?}" --summarize-at "${SUMMARIZE_AT:?}" --keep-last-k "${KEEP_LAST_K:-3}" \
+    --mask-window "${MASK_WINDOW:-10}" \
     --output "$OUT"
 ) 2>&1 | tee "logs/agent_${RUN_ID}.log"
 echo ">>> done: $OUT"

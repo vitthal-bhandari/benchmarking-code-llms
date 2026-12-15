@@ -1068,3 +1068,96 @@ Split:
 Launcher changes (launch_arms.sh / serve_and_run_swebench.slurm): env SEED wins over the cfg's SEED=0,
 HARNESS and MARKER_ALL_ARMS are forwarded, v2 gives every arm SUMMARIZE_AT, output dirs
 `runs/<tag>-v2_<arm>_s<seed>_tillicum_<jobid>`, `--time` 24 h for v2 (TIME_LIMIT overrides).
+
+## Revision (Dec 15 2026): flaws first, then Tillicum runs that test them
+
+Based on the fidelity table and failure taxonomy in report.md (Dec 15). The sweep planned on
+Nov 23 does not appear in `runs/`: only `qwen35-9b-v2_none_s1_dumpling_*` exists. Check
+whether the dumpling acm/summarize s1 runs or any Tillicum v2 runs finished elsewhere, and
+check the Tillicum balance ($442 left on Nov 23, about $6–8 per 1000-step run).
+
+**Step 0, no GPU: harness v2.1 = v2 + diff salvage at the step limit.** When a run hits the
+step cap, the harness submits `git diff` as v2 already does at the context limit (SWE-agent
+autosubmits the same way). This changes nothing for v2 A1, which never hit the step cap, so
+the dumpling A1 run stays comparable. Smoke on 3 instances before launching anything.
+
+**Batch 1, seeded baselines (14 runs, about $100).** These are the runs every later claim
+needs.
+- 64k {A1, A2, A3} × seeds 1–3 (A1 s1 exists, so 8 new runs). Both small-budget flaws
+  (overflow before a fix, no convergence) show up here.
+- 128k {A1, A3} × seeds 1–3 (6 runs). This is the anchor against ACM Table 2 (ReAct 0.489,
+  ACM 0.508).
+- 32k waits for batch 4: A1 at 32k is overflow in 100% of failures and teaches nothing new.
+
+**Batch 2, privileged information at test time (3 runs, about $20).** v2.1 A1 at 64k and
+128k, with hint B in the prompt ("a passing run of this task changed these files"), using
+files from existing passing siblings; plus 64k A3 with the same hint. If the hint raises
+Pass@1 a lot, B mostly carries localisation, and a student trained on it learns where to
+look, not how to manage memory. That is the leakage question. Hint C cannot be given at test
+time (it is a hindsight label), so C is tested offline by replay instead.
+
+**Batch 3, new harness methods, one seed each at 64k (4 runs, about $30).** Each targets a
+measured flaw. The screen metric is the **finish rate** (runs that submit a non-empty diff),
+which is much less noisy than Pass@1. Pass@1 is checked with seeds only for methods that pass
+the screen.
+
+| method | flaw it targets | source | change |
+|---|---|---|---|
+| observation masking | 1: exploration overflows before a fix | The Complexity Trap (Lindenbauer et al. 2025) | replace tool outputs older than the last M turns with a one-line placeholder; no LLM call |
+| pinned progress notes | 2: drift and no convergence after many summaries | Codex / Claude Code style task state; ACON's guideline idea | a short block the harness keeps verbatim across every compression: files located, edits made, failing test, next step |
+| repeat dedupe and loop breaker | 2: stuck re-read loops; repeats are 35–59% of commands | ours (report Dec 8: a third of tool output is exact repeats) | an exact repeated output becomes "same as step k"; after 3 repeats in 10 steps, one nudge to act or submit |
+| `submit_patch` tool | 4: non-diff submissions | ACM paper App. B.2 | a no-argument submit tool; the harness runs `git diff` |
+
+**Batch 4, if budget allows.** 32k {A2, A3} × 3 seeds, plus seeds 2–3 for any batch 3 method
+that raised the finish rate. Context Folding (Sun et al. 2025, branch and return) is the
+strongest remaining candidate for flaw 2, but it is a bigger change and belongs after week 2.
+
+**Offline, no GPU, in parallel.** (a) Restart and repeat rates on the first v2 A3 run, to
+confirm flaw 3 is fixed. (b) Replay test for hint C: from saved states, drop the outputs C
+marks vs random outputs of the same size, and compare the continuations' pass rates (dumpling). This needs
+a replay tool that rebuilds the container state by re-running the commands up to step t.
+
+### Update (Dec 15 2026, later): one budget, 500 steps, harness v2.1 implemented
+
+Supersedes batches 1 and 4 above for now.
+
+- **Budget: 64k only.** Memory binds here: v2 A1 stopped with an empty diff in 36/99 runs,
+  and both small-budget flaws appear. At 128k the arms tie and failures are wrong patches, so
+  memory methods cannot be told apart there. The ACM 128k anchor waits until the 64k
+  picture is clear.
+- **Step limit: 500, with salvage.** From the 1000-step runs (353xxx, v2):
+
+  | cell | mean steps | median | resolved | resolved needing >250 | >500 | steps kept at cap 250 | at cap 500 |
+  |---|--:|--:|--:|--:|--:|--:|--:|
+  | 64k A1 v1 | 130 | 115 | 19 | 0 | 0 | 0.96 | 1.00 |
+  | 64k A1 v2 | 95 | 84 | 31 | 1 | 0 | 0.99 | 1.00 |
+  | 64k A3 | 362 | 248 | 50 | **22** | 4 | 0.53 | 0.76 |
+  | 32k A2 | 471 | 315 | 41 | 12 | 5 | 0.42 | 0.67 |
+  | 128k A2 | 229 | 150 | 48 | 5 | 2 | 0.70 | 0.86 |
+  | 128k A3 | 230 | 162 | 47 | 10 | 2 | 0.71 | 0.88 |
+
+  A cap of 250 would cut 44% of 64k A3's wins and almost none of A1's, which biases the
+  comparison against memory. A cap of 500 keeps 92% or more of every arm's wins and cuts the
+  memory arms' step cost by about a quarter. With salvage, a capped run still submits its
+  diff, so some capped runs can still resolve. (64k A2 at 1000 steps has no valid run.)
+- **Harness v2.1** (`--harness v2.1`, `HARNESS=v2.1`): v2 plus
+  1. `submit_patch` tool for every arm. The harness runs `git diff`, leaving out test
+     files. The swebench.yaml patch.txt submission section is replaced.
+  2. The old echo sentinel still ends the run, but the submission is the harness diff.
+  3. Diff salvage at the step and wall-time limit. `submit_via` in memory_trace.json
+     records how each run ended.
+  4. ACM restart: already fixed in v2 (summary returned as the tool result). The v2.1 test
+     checks that no summary is inserted as a user message.
+
+  Offline test `scripts/test_harness_v2.py` passes (v1, v2 and v2.1 scenarios). Not yet
+  smoked against vLLM or a SWE-bench image. Every v2.1 arm, A1 included, needs fresh runs:
+  `submit_patch` changes the scaffold, so v2 A1 s1 is not comparable.
+- **Runs:** smoke one instance per arm, then 64k {none, summarize, acm} × seeds 1–3 =
+  9 runs in parallel (about $35–50). After about an hour, check `submit_via` and the share
+  of empty diffs in the first finished instances, and kill any run that looks broken.
+- **A4 observation masking added (`MEMORY_POLICY=mask`, `MASK_WINDOW`, default 10).** Following
+  The Complexity Trap: tool observations older than the last 10 become
+  "Old environment output: (N lines omitted)". There is no LLM call, and reasoning and commands
+  stay. The 95% STOP and step-limit salvage apply as for A1. Checked against the paper's code and
+  released trajectories: window 10, exact placeholder, 1 of 39,456 messages differs (docs/complexity_trap_vs_ours.md). `launch_arms.sh` now launches 4 arms by default, so the grid is
+  4 arms × seeds 1–3 = 12 runs (about $45–65). Offline test passes (60 checks).
