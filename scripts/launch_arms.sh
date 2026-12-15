@@ -74,8 +74,9 @@ if [ -n "${PACK:-}" ]; then
   POLICIES="$(IFS=+; echo "${ARMS[*]}")"
   OUT="${OUTPUT_DIR:-runs/${TAG}-${HARNESS}_@ARM@_s${SEED}_tillicum${SMOKE}}"
   EXPORTS="ALL$(pairs),MEMORY_POLICIES=${POLICIES},OUTPUT_DIR=${OUT},SUMMARIZE_AT=${SUMMARIZE_AT:-}"
-  # 8 workers per arm, all on one node: more CPU and memory for the containers
-  CPUS="${CPUS:-$((8 * ${#ARMS[@]}))}"; MEM="${MEM:-$((64 * ${#ARMS[@]}))G}"
+  # Tillicum allows at most 8 CPUs per GPU, so a packed job keeps the single-arm
+  # 8 CPUs / 200G; the containers mostly wait on the model, not the CPU.
+  CPUS="${CPUS:-8}"; MEM="${MEM:-200G}"
   CMD=(sbatch --account=stf --time="${TIME_LIMIT}" --cpus-per-task="$CPUS" --mem="$MEM"
        --export="${EXPORTS}" scripts/serve_and_run_swebench.slurm)
   if [ -n "${DRY:-}" ]; then echo "${CMD[*]}"; else echo ">>> submitting ${TAG} / packed ${POLICIES}"; "${CMD[@]}"; fi
