@@ -1161,3 +1161,15 @@ Supersedes batches 1 and 4 above for now.
   stay. The 95% STOP and step-limit salvage apply as for A1. Checked against the paper's code and
   released trajectories: window 10, exact placeholder, 1 of 39,456 messages differs (docs/complexity_trap_vs_ours.md). `launch_arms.sh` now launches 4 arms by default, so the grid is
   4 arms × seeds 1–3 = 12 runs (about $45–65). Offline test passes (60 checks).
+- **Cost cut (Dec 15): pack the 4 arms of a seed into one H200 job, plus a per-task time cap.**
+  A 9B model serving 8 agents leaves an H200 mostly idle, so `PACK=1` runs all arms against one
+  vLLM server: 3 jobs instead of 12. `TASK_TIME_LIMIT=9000` (150 min) caps one task. Under
+  v2.1 the run then submits its diff. Unpacked H200 runs never resolved a task after 114 min,
+  so 150 min leaves room for the packing slowdown. Expected: about $50 / 7 h becomes about $16–21 /
+  9–12 h (assumes GPU-hour billing; CPU-bound containers would slow it more).
+  ```
+  for SEED in 1 2 3; do PACK=1 HARNESS=v2.1 STEP_LIMIT=500 SEED=$SEED TASK_TIME_LIMIT=9000 \
+    INSTANCE_FILE=configs/mem_subset_99.txt bash scripts/launch_arms.sh configs/models/qwen35-9b.env; done
+  ```
+  Smoke first: `PACK=1 HARNESS=v2.1 STEP_LIMIT=500 SEED=1 INSTANCE_IDS=astropy__astropy-12907 bash scripts/launch_arms.sh configs/models/qwen35-9b.env`.
+  Per-arm logs: `logs/<jobid>_<arm>.log`.
