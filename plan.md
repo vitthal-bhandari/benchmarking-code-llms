@@ -1173,3 +1173,13 @@ Supersedes batches 1 and 4 above for now.
   ```
   Smoke first: `PACK=1 HARNESS=v2.1 STEP_LIMIT=500 SEED=1 INSTANCE_IDS=astropy__astropy-12907 bash scripts/launch_arms.sh configs/models/qwen35-9b.env`.
   Per-arm logs: `logs/<jobid>_<arm>.log`.
+
+## Update (Dec 16 2026, morning)
+- v2.1 grid done on Tillicum (12 runs). none/acm scored: 34.7 vs 33.3, no difference;
+  ACM used manage_context in 6/297 tasks (see report.md). summarize/mask scoring on Klone.
+- Next: score summarize/mask, add to the table. Then decide how to make ACM edits happen
+  (nudge vs harness-timed ACM edit) before any causal test.
+- (Dec 16, later) All four arms scored. summarize 47.3 vs ReAct 34.7 (p < 0.001); mask 35.7 and
+  acm 33.3 tie ReAct. Gain comes from breaking repetition loops (see report.md). Candidate next
+  runs: history reset without summary; loop-triggered early summary; summary with forced file
+  locations.

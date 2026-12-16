@@ -1014,3 +1014,197 @@ shares are highest in the low-cap batches.
 - Heuristic caveats: "edited" is a regex over commands (sed -i, redirects into /testbed,
   python writes), so it is approximate. "Opened a gold file" counts any command that names
   the file. Restart is a regex on the first reasoning after a compression.
+
+## Harness v2.1 at 64k, 3 seeds: ReAct vs ACM (Dec 16 2026)
+
+Qwen3.5-9B, 99 tasks, 64k, 500 steps, 150 min task cap, seeds 1-3 (vLLM sampling seed),
+two arms packed per H200. Runs `runs/qwen35-9b-v2.1_{none,acm}_s{1,2,3}_tillicum_*`,
+scored on Klone (297/297 per arm, 0 infra failures). Summary and mask arms: scoring.
+
+| arm | s1 | s2 | s3 | mean (sd) | solved by any seed |
+|---|--:|--:|--:|---|--:|
+| none (ReAct) | 31 | 36 | 37 | 34.7 (3.2) | 50 |
+| acm | 38 | 34 | 28 | 33.3 (5.0) | 49 |
+
+**Finding 1: the v2.1 harness fixes alone double ReAct.** v1 ReAct at 64k scored 17-19.
+v2.1 ReAct scores 31-37, level with v1's memory arms (A2 36.5, A3 34.3). Most of v1's
+"memory beats no memory" gap at 64k was the missing graceful stop, not memory.
+
+**Finding 2: ACM is not used, so this run cannot test it.** Without the v1 compress nudge,
+Qwen called `manage_context` in **6 of 297** tasks and `query_memory` in none. v2.1 ACM is
+ReAct with two unused tools. The 1.4-task gap is noise: per task (0-3 seeds solved), ACM
+is better on 14, worse on 18, tied on 67; paired sign-flip test p = 0.71.
+
+**Finding 3: seed noise is larger than any arm effect.** Seed 1 vs seeds 2/3 of the
+*same* arm disagree on 16-24 tasks. ACM's seed range (28-38) spans ReAct's mean. A single
+seed per arm cannot separate methods at this scale.
+
+How runs end (pooled over 3 seeds, n / resolved / empty diff):
+
+| arm | submit_patch | forced at STOP | overflow (no submit) |
+|---|---|---|---|
+| none | 146 / 82 / 16 | 146 / 22 / 102 | 5 / 0 / 5 |
+| acm | 184 / 82 / 53 | 109 / 18 / 64 | 3 / 0 / 3 |
+
+- Half of ReAct runs reach the 95% STOP; 70% of those have made no edit. The binding
+  constraint at 64k is exploration burning context before any edit.
+- ACM obeys the STOP more often than ReAct, by calling `submit_patch` (often with nothing
+  edited: 53 empty submits vs 16), not by compressing first.
+- Patch precision is the same (60% vs 57% of non-empty patches resolve). ACM's patches
+  fail to apply more often (16 vs 5).
+- Cost per task: ReAct 127 steps / 3.65M prompt tokens; ACM 147 steps / 4.30M.
+
+**Implications.**
+- The advisor's causal question (do memory edits cause success?) needs runs where edits
+  actually happen. In v2.1 the tool alone does not induce them. Options: the v1 nudge
+  (confounds nudge with memory), or a harness-triggered ACM edit at a fixed threshold
+  (ACM's own memory format, harness's timing), compared with A2 on the same timing.
+- Any arm comparison needs 3+ seeds and a paired per-task test.
+
+### Why tasks flip between seeds, and a failure codebook (Dec 16 2026)
+
+Source: every ReAct and ACM run (594), via `scripts/analyze_v21.py` →
+`results/v21_traj_features.jsonl`. Milestones come from the commands in `raw_messages.json`,
+outcomes from the grader report, "right file" from the gold patch. About ten trajectories were
+read in full to check that the codes match what happened.
+
+**Codebook** (first match wins; simple on purpose):
+
+| code | plain meaning | ReAct | ACM |
+|---|---|--:|--:|
+| NOT_FOUND | no patch; never looked at a file the fix belongs in | 8 (4%) | 14 (7%) |
+| OUT_OF_BUDGET | no patch; found the file, ran out of context before editing it | 115 (60%) | 107 (54%) |
+| WRONG_PLACE | patch only touches files the fix does not belong in | 4 (2%) | 7 (4%) |
+| BROKE_EXISTING | patch breaks code that worked (an old test fails, or the code no longer imports) | 32 (17%) | 44 (22%) |
+| WRONG_FIX | right file, nothing broken, but the issue is still not fixed | 34 (18%) | 25 (13%) |
+| failed runs | | 193 | 197 |
+
+Two flags explain most of the codes:
+- **stuck**: a 10-step stretch where at least 8 steps rerun an earlier command and get the
+  *same output* (no new information).
+- **cut_off**: the patch was taken by the harness at the STOP, step or time limit, not
+  submitted by the agent.
+
+**What each code looks like in the trajectories.**
+- *OUT_OF_BUDGET is a loop problem, not a search problem.* The agent finds the right file by
+  step 3-4, like solved runs. Then half its steps (median 51%) repeat earlier commands with
+  identical output, against 26% in solved runs. Typical loops: the same empty `grep` 186 times
+  (django-11964); a correct fix written into `/tmp/fix.patch` 38 times and never applied
+  (astropy-14309); near-identical `grep -A 30 | grep -B 30` chains whose large outputs fill
+  the context in 78 steps (django-11299). Only 16 of 244 empty-patch runs ever wrote to a gold
+  file.
+- *BROKE_EXISTING is often a half-finished edit.* 47% were cut off by the harness, not
+  submitted. 27 of 57 test-breaking patches fix the issue's tests but break one old test (for
+  example, the right guard placed one line too early in django-11451). 19 more make the code
+  fail to import, 8 of them by "fixing" numpy-compatibility code in files the task never
+  touches (the agent's environment drifted after `pip install`).
+- *WRONG_FIX is the right place with the wrong logic.* 55 of 59 edit the same region as the
+  gold patch; 51 pass none of the issue's tests. Different seeds pick different hypotheses for
+  the same bug (astropy-13579: one seed computes the dropped world value; another keeps the
+  placeholder `1.0`).
+- *NOT_FOUND and WRONG_PLACE are rare* (9% together): localisation is not the bottleneck.
+
+**Why the same task flips between seeds.** 61 tasks flip in at least one arm (29 ReAct, 32
+ACM); they hold 93 failed runs with a solved sibling of the same arm.
+
+| failed run's code | n | what differs from the solved seed |
+|---|--:|---|
+| OUT_OF_BUDGET / NOT_FOUND | 58 | both seeds loop; the failed one loops longer and runs out of context |
+| BROKE_EXISTING / WRONG_FIX / WRONG_PLACE | 35 | a different fix hypothesis, or cut off mid-edit |
+
+- **Most flips (62%) are a race against the context limit.** 50 of the 58 solved siblings
+  *also* hit the 95% STOP. They made their first edit to the gold file at step 69 (median),
+  before the failed seed's STOP at step 118. Both seeds got stuck; the failed seed spent 72
+  steps repeating itself, the solved seed 33. Whether the agent escapes a loop before the
+  context fills is close to a coin flip, so the outcome flips.
+- **The rest are the model sampling a different fix.** In 30 of 35 the two seeds edit the
+  same files; the failed seed's logic is wrong or misplaced. 14 of the 35 were cut off mid-edit
+  by the STOP (8 of the solved siblings were too, but finished in time).
+- Test running is a weak separator: 22 of 35 failed seeds ran tests, against 27 of the solved
+  ones. Across all patches, runs that ran tests resolve 64% vs 40%.
+
+**Implications.**
+- At 64k, the main failure is wasted context, not wrong localisation: 57% of failures are
+  OUT_OF_BUDGET, and most of those are repetition loops. A memory method can only help by
+  breaking loops or freeing context *before* the edit. Masking old outputs frees context but
+  does not stop a loop; a cheap harness-side loop detector (same command, same output, k
+  times) is an obvious baseline to add.
+- Seed flips are mostly the same mechanism, so seed noise and the 64k budget are linked:
+  more context, or fewer wasted steps, should cut flips as well as failures.
+- Caveats: "found the file" means a command names it; "stuck" catches exact repeats only, so
+  near-duplicate loops (django-11299) are undercounted; 59% of solved runs also trip the stuck
+  flag at least once, so the share of repeated steps, not the flag, is the separating measure.
+
+### All four arms at 64k, 3 seeds (Dec 16 2026)
+
+All 12 runs scored on Klone (99/99 each, 0 infra failures). Paired test: per task, solved
+seeds of the arm minus solved seeds of ReAct, sign-flip permutation over tasks.
+
+| arm | s1 | s2 | s3 | mean (sd) | solved by any seed | vs ReAct per task (better / worse) | p | steps / task | prompt tokens / task |
+|---|--:|--:|--:|---|--:|---|--:|--:|--:|
+| none (ReAct) | 31 | 36 | 37 | 34.7 (3.2) | 50 | | | 127 | 3.7M |
+| summarize | 52 | 44 | 46 | **47.3 (4.2)** | 63 | 34 / 8 | < 0.001 | 291 | 8.1M |
+| mask | 36 | 36 | 35 | 35.7 (0.6) | 49 | 17 / 15 | 0.80 | 299 | 7.5M |
+| acm | 38 | 34 | 28 | 33.3 (5.0) | 49 | 14 / 18 | 0.71 | 147 | 4.3M |
+
+**Finding 1: the summary arm is the only one that beats ReAct, by 12.6 tasks (+36%).** It is
+better on 34 tasks and worse on 8. It also costs about 2.2x the tokens and 2x the wall time,
+because it keeps working where ReAct runs out of context.
+
+**Finding 2: more steps alone do not explain the gain.** Masking runs as many steps as the
+summary arm (299 vs 291) and gains nothing (35.7, p = 0.80).
+
+**Finding 3: the summary helps by breaking repetition loops.**
+- Of the 52 same-seed cases where the summary arm solved a task and ReAct did not, 40 were
+  ReAct OUT_OF_BUDGET runs.
+- In the 20 steps before a summary, 52% of steps repeat an earlier command with the same
+  output; in the 20 steps after, 17%. Most runs get one summary (median 1).
+- Example, django-10914 seed 1: the agent ran `sed -n '216,220p' storage.py` over and over
+  from step 53 to step 373. The summary came at step 374; the next step stated the cause, the
+  edit followed at step 406, and the task resolved. ReAct on the same seed ran out of context.
+- Caveat: the summary fires when the context is 95% full, which is also when loops have
+  piled up, so the before/after drop is partly selection. ReAct loops, however, usually
+  last until the context ends, so a drop of this size is unlikely without the summary.
+
+**Finding 4: masking does not break loops.** It removes old *outputs* but keeps every old
+*command* in view, and loop commands are short. Masked runs that fail without a patch spend
+59% of their steps repeating (ReAct: 47%). 43 of the 89 reach the 500-step limit with no edit.
+Example, django-11532 seed 3: the same `git log --grep` 123 times, chasing a test the issue
+mentions instead of fixing the code. Masked repeats also reach further back (median 83 steps
+vs 43 for ReAct), which fits re-running commands whose outputs were masked.
+
+**Failure codebook, all four arms** (share of failed runs):
+
+| code | none | summarize | mask | acm |
+|---|--:|--:|--:|--:|
+| NOT_FOUND | 4% | 2% | 6% | 7% |
+| OUT_OF_BUDGET | **60%** | 24% | 47% | 54% |
+| WRONG_PLACE | 2% | 12% | 5% | 4% |
+| BROKE_EXISTING | 17% | 32% | 24% | 22% |
+| WRONG_FIX | 18% | 30% | 19% | 13% |
+| failed runs | 193 | 155 | 190 | 197 |
+
+- The summary arm moves the bottleneck from running out to fixing badly: OUT_OF_BUDGET falls
+  from 115 runs to 37, while wrong or harmful patches rise from 70 to 115. Its patch precision
+  is a little lower (55% vs 60%).
+- **The summary arm has one failure ReAct lacks: it forgets where the fix goes.** WRONG_PLACE
+  rises from 4 to 18. In 10 of the 15 with a summary, the agent had opened the right file
+  before the first summary, then patched elsewhere after it.
+- Its remaining OUT_OF_BUDGET runs are still loops (86% stuck), now ending at the 500-step
+  or 150-minute limit instead of the context limit.
+
+**Seed flips in the new arms.** Summary: 33 flip tasks; 32 of 47 failed runs did make a patch
+(different fix, or cut off mid-edit in 13). Once loops are broken, flips come from the choice
+of fix rather than from the race against the context limit. Mask: 29 flip tasks; the failed
+no-patch runs repeat far more than their solved seeds (354 vs 98 repeated steps). Mask's
+small seed sd (0.6) hides the same per-task churn as the other arms (21-22 tasks disagree
+between seeds).
+
+**Implications for the causal question.**
+- The best-supported mechanism is: repetition loops feed themselves because the repeated
+  commands stay in context, and a summary removes them.
+- That is testable directly, with the same triggers as the summary arm:
+  (a) reset the history at 95% *without* a summary (only the task and the current diff);
+  (b) a harness loop detector (same command and output k times) that triggers the summary
+  early; (c) summary with the file locations forced in, to remove the WRONG_PLACE losses.
+  If (a) recovers most of the gain, the summary's *content* is not what matters.
