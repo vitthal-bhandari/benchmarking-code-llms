@@ -284,8 +284,12 @@ fi
 # arms: memory exists to let the agent keep going, so the treatment is truncated
 # more often than the control (A1 lost 3-18 instances to it, the memory arms
 # 39-69). Written into the agent block of the override config.
-if [ -n "${STEP_LIMIT:-}" ]; then
-  printf 'agent:\n  step_limit: %s\n' "$STEP_LIMIT" >> "$API_OVERRIDE"
+# TASK_TIME_LIMIT (seconds) caps one task's wall time (mini-swe-agent
+# wall_time_limit_seconds). Under harness v2.1 the run then submits its diff.
+if [ -n "${STEP_LIMIT:-}" ] || [ -n "${TASK_TIME_LIMIT:-}" ]; then
+  echo "agent:" >> "$API_OVERRIDE"
+  [ -n "${STEP_LIMIT:-}" ] && echo "  step_limit: ${STEP_LIMIT}" >> "$API_OVERRIDE"
+  [ -n "${TASK_TIME_LIMIT:-}" ] && echo "  wall_time_limit_seconds: ${TASK_TIME_LIMIT}" >> "$API_OVERRIDE"
 fi
 
 echo ">>> [driver] Model: $AGENT_MODEL_NAME | Slice: $SLICE | Workers: $WORKERS | Temperature: ${TEMPERATURE:-model default} | Max_tokens: ${MAX_TOKENS:-model default (uncapped)} | Output: $OUTPUT_DIR"
@@ -294,31 +298,49 @@ echo ">>> [driver] Model: $AGENT_MODEL_NAME | Slice: $SLICE | Workers: $WORKERS 
   export MSWEA_COST_TRACKING='ignore_errors'
   # Same-node localhost traffic — no proxy bypass needed, but harmless if set.
   export NO_PROXY="localhost,127.0.0.1"; export no_proxy="$NO_PROXY"
-  if [ -n "${MEMORY_POLICY:-}" ]; then
+  if [ -n "${MEMORY_POLICY:-}" ] || [ -n "${MEMORY_POLICIES:-}" ]; then
     # B2 memory arm: drive via our MemoryAgent instead of stock mini-swe-agent.
     # The context cap is enforced by the vLLM server, so pass MAX_MODEL_LEN=32000
-    # in --export for A1/A2/A3. MEMORY_POLICY = none | summarize | acm.
+    # in --export for A1/A2/A3. MEMORY_POLICY = none | summarize | acm | acm_nudge | mask.
     # Instance selection. Prefer INSTANCE_FILE (a path to a comma/newline list):
     # sbatch --export is itself comma-separated, so an INSTANCE_IDS comma-list
     # passed through --export is truncated to its FIRST id (silent n=1 runs).
     # INSTANCE_FILE keeps the commas out of --export entirely.
     MEM_ID_ARGS=()
+    MARKER_ARGS=(); [ "${MARKER_ALL_ARMS:-0}" = "1" ] && MARKER_ARGS=(--marker-all-arms)
     if [ -n "${INSTANCE_FILE:-}" ]; then
       MEM_ID_ARGS=(--instance-ids-file "$INSTANCE_FILE")
     elif [ -n "${INSTANCE_IDS:-}" ]; then
       MEM_ID_ARGS=(--instance-ids "$INSTANCE_IDS")
     fi
-    LITELLM_MODEL_REGISTRY_PATH=configs/registry.json \
-    python scripts/run_memory_swebench.py \
-      -m "$AGENT_MODEL_NAME" \
-      -c swebench.yaml -c "$API_OVERRIDE" \
-      --subset verified --split test --slice "$SLICE" "${MEM_ID_ARGS[@]}" \
-      --environment-class singularity --workers "$WORKERS" \
-      --memory-policy "$MEMORY_POLICY" \
-      --context-cap "${CONTEXT_CAP:-32000}" \
-      --summarize-at "${SUMMARIZE_AT:-28000}" \
-      --keep-last-k "${KEEP_LAST_K:-6}" \
-      --output "$OUTPUT_DIR"
+    run_policy() {  # $1 = policy, $2 = output dir
+      LITELLM_MODEL_REGISTRY_PATH=configs/registry.json \
+      python scripts/run_memory_swebench.py \
+        -m "$AGENT_MODEL_NAME" \
+        -c swebench.yaml -c "$API_OVERRIDE" \
+        --subset verified --split test --slice "$SLICE" "${MEM_ID_ARGS[@]}" \
+        --environment-class singularity --workers "$WORKERS" \
+        --memory-policy "$1" --harness "${HARNESS:-v1}" "${MARKER_ARGS[@]}" \
+        --context-cap "${CONTEXT_CAP:-32000}" \
+        --summarize-at "${SUMMARIZE_AT:-28000}" \
+        --keep-last-k "${KEEP_LAST_K:-6}" --mask-window "${MASK_WINDOW:-10}" \
+        --output "$2"
+    }
+    if [ -n "${MEMORY_POLICIES:-}" ]; then
+      # PACK mode: every arm runs at once against this job's single vLLM server.
+      # OUTPUT_DIR carries a literal @ARM@; each arm gets its own dir and log.
+      PIDS=()
+      for POL in ${MEMORY_POLICIES//+/ }; do
+        ODIR="${OUTPUT_DIR//@ARM@/$POL}"
+        echo ">>> [pack] $POL -> $ODIR (log: logs/${SLURM_JOB_ID:-local}_${POL}.log)"
+        run_policy "$POL" "$ODIR" > "logs/${SLURM_JOB_ID:-local}_${POL}.log" 2>&1 &
+        PIDS+=($!)
+      done
+      RC=0; for P in "${PIDS[@]}"; do wait "$P" || RC=1; done
+      echo ">>> [pack] all arms finished (rc=$RC)"
+    else
+      run_policy "$MEMORY_POLICY" "$OUTPUT_DIR"
+    fi
   else
     LITELLM_MODEL_REGISTRY_PATH=configs/registry.json mini-extra swebench \
       -m "$AGENT_MODEL_NAME" \
