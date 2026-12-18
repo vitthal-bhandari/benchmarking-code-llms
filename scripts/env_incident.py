@@ -213,8 +213,14 @@ def ab():
             pr = ROOT / "runs" / run / t / "env_probe.json"
             r.update(run=run, task=t, arm=av_arm(run),
                      canary=json.loads(pr.read_text()).get("ok") if pr.exists() else None)
-            rep = ROOT / "local-eval-reports" / f"{run}.json"
-            r["res"] = (t in json.loads(rep.read_text()).get("resolved_ids", [])) if rep.exists() else None
+            # per-task grader report, as analyze_v21.py does: local-eval-reports/<run>.json holds only the
+            # last scoring split, so it undercounts any run that was scored in parallel jobs
+            rep = ROOT / "logs" / "apptainer_eval" / run / t / "report.json"
+            scored_run = (ROOT / "logs" / "apptainer_eval" / run).is_dir()
+            if rep.exists():
+                j = json.loads(rep.read_text()); r["res"] = bool(j.get(t, j).get("resolved"))
+            else:
+                r["res"] = False if scored_run else None   # scored run, no report: empty patch
             dest.append(r)
     br = [r for r in rows if r["group"] == "qwen-64k-v2.1" and r["task"] in tasks]
     print("pre-registered:", json.dumps(AB_PRED, indent=1))

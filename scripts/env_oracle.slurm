@@ -10,6 +10,7 @@
 #
 #   sbatch scripts/env_oracle.slurm                    # from the repo root
 #   sbatch --export=ALL,ORACLE_ARGS="--modes fixed" scripts/env_oracle.slurm
+#   bash scripts/check_sample_env.sh                   # a whole task list, as an array
 # =============================================================================
 #SBATCH --job-name=env-oracle
 #SBATCH --account=stf
@@ -28,8 +29,17 @@ elif [ -d "/gpfs/scrubbed/$USER" ]; then SCRATCH="/gpfs/scrubbed/$USER"
 else SCRATCH="$PWD/.eval_scratch"; fi
 export APPTAINER_CACHEDIR="$SCRATCH/.cache/apptainer" SINGULARITY_CACHEDIR="$SCRATCH/.cache/apptainer"
 export HF_HOME="${HF_HOME:-$SCRATCH/.cache/huggingface}"
-export TMPDIR="$SCRATCH/tmp_env_oracle"           # sandboxes are ~1-3 GB each
+export TMPDIR="$SCRATCH/tmp_env_oracle/${SLURM_JOB_ID:-$$}"   # sandboxes are ~1-3 GB each
+rm -rf "$TMPDIR"                                  # left over if this job was preempted and requeued
+trap 'rm -rf "$TMPDIR"' EXIT
 mkdir -p "$APPTAINER_CACHEDIR" "$HF_HOME" "$TMPDIR" logs
+
+# Docker Hub login for images that are not in SWEBENCH_SIF_DIR (as in run_apptainer_eval.slurm)
+[ -f .env ] && source <(grep -v '^#' .env | sed 's/ *#.*//')
+if [ -n "${DOCKER_USERNAME:-}" ] && [ -n "${DOCKER_TOKEN:-}" ]; then
+  export APPTAINER_DOCKER_USERNAME="$DOCKER_USERNAME" APPTAINER_DOCKER_PASSWORD="$DOCKER_TOKEN"
+  export SINGULARITY_DOCKER_USERNAME="$DOCKER_USERNAME" SINGULARITY_DOCKER_PASSWORD="$DOCKER_TOKEN"
+fi
 
 module load apptainer 2>/dev/null || module load singularity 2>/dev/null || true
 export MSWEA_SINGULARITY_EXECUTABLE="${MSWEA_SINGULARITY_EXECUTABLE:-$(command -v singularity || command -v apptainer)}"
@@ -40,4 +50,6 @@ for V in "${EVAL_VENV:-}" klone-eval-venv eval-venv; do
 done
 python -c "import swebench" 2>/dev/null || { echo ">>> ERROR: no swebench venv (Klone: scripts/install_klone_eval_venv.sh; dumpling: bash scripts/dumpling_setup.sh)" >&2; exit 1; }
 
-python scripts/env_oracle.py ${ORACLE_ARGS:-}
+SHARD_ARGS=""
+[ -n "${SLURM_ARRAY_TASK_ID:-}" ] && SHARD_ARGS="--shard $SLURM_ARRAY_TASK_ID/$SLURM_ARRAY_TASK_COUNT"
+python scripts/env_oracle.py ${ORACLE_ARGS:-} $SHARD_ARGS
