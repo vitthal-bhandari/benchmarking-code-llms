@@ -273,6 +273,61 @@ def main():
     check(not tr["forced_submit"] and tr["submit_via"] == "submit_patch" and "x = 2" in info.get("submission", ""),
           "STOP answered with submit_patch")
 
+    # ── harness rules and replay (Dec 16 2026) ──
+    cat = lambda: resp(tool_calls=bash("cat a.py"))
+    print("\n[rules] loop: repeats are not shown again, one nudge; control unchanged")
+    script = {1: edit, **{i: cat() for i in range(2, 11)}, 11: resp(tool_calls=call("submit_patch", {}))}
+    agent, fake, info, tr = run_arm("none", "v2.1", dict(script), rules="loop")
+    obs = [str(m["content"]) for m in agent.messages if m["role"] == "tool"]
+    check(sum("Same command and same output as step" in o for o in obs) >= 7, "repeated cat outputs replaced")
+    check(any("repeated earlier commands" in str(m.get("content")) for m in agent.messages if m["role"] == "user"),
+          "loop nudge injected")
+    check(tr["rule_events"].get("loop_dedupe", 0) >= 7 and tr["rule_events"].get("loop_nudge") == 1, "rule_events logged")
+    agent, fake, info, tr = run_arm("none", "v2.1", dict(script))
+    obs = [str(m["content"]) for m in agent.messages if m["role"] == "tool"]
+    check(not any("Same command" in o for o in obs) and tr["n_repeats"] >= 8 and not tr["rule_events"],
+          "control: repeats counted, nothing changed")
+
+    print("\n[rules] gate: first untested submit refused once, then accepted; tested submit passes")
+    sub = lambda: resp(tool_calls=call("submit_patch", {}))
+    agent, fake, info, tr = run_arm("none", "v2.1", {1: edit, 2: sub(), 3: sub()}, rules="gate")
+    check(tr["rule_events"].get("gate") == 1 and tr["submit_via"] == "submit_patch" and "x = 2" in info.get("submission", ""),
+          "gate fired once, second submit went through")
+    check(any("Not submitted" in str(m["content"]) for m in agent.messages if m["role"] == "tool"), "gate text shown")
+    agent, fake, info, tr = run_arm("none", "v2.1", {1: edit, 2: resp(tool_calls=bash("python -m pytest -q tests || true")),
+                                                     3: sub()}, rules="gate")
+    check(not tr["rule_events"].get("gate") and tr["submit_via"] == "submit_patch", "tested submit not gated")
+
+    print("\n[rules] warn at 80% before the 95% STOP; trunc caps a huge output")
+    agent, fake, info, tr = run_arm("none", "v2.1", {1: edit}, rules="warn")
+    users = [str(m.get("content")) for m in agent.messages if m["role"] == "user"]
+    iw = next((i for i, u in enumerate(users) if "80% of your context" in u), None)
+    istop = next((i for i, u in enumerate(users) if "must now conclude" in u), None)
+    check(iw is not None and (istop is None or iw < istop) and tr["rule_events"].get("warn") == 1, "warn once, before STOP")
+    big = resp(tool_calls=bash("python3 -c \"print('z' * 15000)\""))
+    agent, fake, info, tr = run_arm("none", "v2.1", {1: big, 2: sub()}, rules="trunc")
+    o = next(str(m["content"]) for m in agent.messages if m["role"] == "tool")
+    check("characters omitted by the harness" in o and len(o) < 11000 and tr["rule_events"].get("trunc") == 1,
+          "huge output truncated")
+
+    print("\n[replay] rebuild state from a source run, continue from turn k")
+    src_script = {1: edit, 2: resp(tool_calls=bash("echo hello > notes.txt && cat notes.txt")), 3: cat(),
+                  4: resp(tool_calls=bash("echo SHOULD_NOT_RUN > never.txt")), 5: sub()}
+    sagent, _, sinfo, _ = run_arm("none", "v2.1", src_script)
+    raw = Path(tempfile.mkdtemp()) / "raw_messages.json"
+    raw.write_text(json.dumps({"instance_messages": sagent.raw_messages}, default=str))
+    agent, fake, info, tr = run_arm("none", "v2.1", {1: sub()}, replay={"raw": str(raw), "step": 4},
+                                    rules="loop")
+    rp = tr["replay"] or {}
+    repo = Path(agent.env.config.cwd)
+    check((repo / "a.py").read_text().strip() == "x = 2" and (repo / "notes.txt").exists()
+          and not (repo / "never.txt").exists(), "turns 1-3 re-executed, turn 4 not")
+    check(rp.get("n_prefix_steps") == 3 and rp.get("n_diverged") == 0 and rp.get("same_task"), f"replay info {rp}")
+    first = fake.agent_requests[0]["messages"]
+    check(sum(m["role"] == "assistant" for m in first) == 3, "first continuation request carries the 3 source turns")
+    check(len(fake.agent_requests) == 1 and "x = 2" in info.get("submission", ""), "continuation submits the rebuilt diff")
+    check(tr["rule_from"] == 3 and len(agent.raw_messages) >= len(first), "rule_from = k-1; raw mirror has the prefix")
+
     print("\n[A4 v2.1 mask] old observations become placeholders; last 3 stay; raw keeps originals")
     agent, fake, info, tr = run_arm("mask", "v2.1", {1: edit}, step_limit=12, mask_window=3)
     def tool_contents(msgs):
@@ -341,8 +396,74 @@ def main():
                                  {"role": "tool", "content": "a.py", "tool_call_id": "x"}])
         check(n > 30, f"local tokenizer counts a tool-call history ({n} tokens), no /tokenize fallback")
 
+    test_testbed_env()
     print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED'}")
     sys.exit(1 if FAILS else 0)
+
+
+class _CleanEnvBash:
+    """Mirrors SingularityEnvironment.execute: `bash -c CMD` with only config.env (--cleanenv)."""
+
+    def __init__(self, env):
+        self.config = type("C", (), {"env": dict(env)})()
+
+    def execute(self, action, cwd="", timeout=None):
+        r = subprocess.run(["bash", "-c", action["command"]], env=dict(self.config.env), text=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+        return {"output": r.stdout, "returncode": r.returncode}
+
+
+def test_testbed_env():
+    """WRONG_ENV fix (testbed_env.py): the real BASH_ENV mechanism of non-interactive bash,
+    with `python` shims standing in for conda base and testbed."""
+    import testbed_env as te
+    print("\n== testbed env fix")
+    for replay, fix, bad in ((True, True, True), (True, False, False), (False, True, False)):
+        try:
+            te.check_flags(replay, fix)
+            check(not bad, f"check_flags(replay={replay}, fix={fix}) allowed")
+        except SystemExit:
+            check(bad, f"check_flags(replay={replay}, fix={fix}) refused")
+    d = Path(tempfile.mkdtemp())
+    for name, prefix in (("base", "/opt/miniconda3"), ("testbed", te.TESTBED_PREFIX)):
+        (d / name).mkdir()
+        (d / name / "python").write_text(f"#!/bin/sh\necho {prefix}\n")
+        (d / name / "python").chmod(0o755)
+    saved = te.ACTIVATE_FILE, te.ACTIVATE_LINE, dict(te.FALLBACK_ENV)
+    te.ACTIVATE_FILE = str(d / "activate.sh")
+    te.ACTIVATE_LINE = f"export PATH={d}/testbed:$PATH && export SWE_TESTBED_SOURCED=1"
+    te.FALLBACK_ENV.update(PATH=f"{d}/testbed:/usr/bin:/bin")
+    try:
+        # the bug: BASH_ENV points at a .bashrc the container cannot see
+        env = _CleanEnvBash({"PATH": f"{d}/base:/usr/bin:/bin", "BASH_ENV": str(d / "root/.bashrc")})
+        p = te.probe(env)
+        check(not p["ok"] and p["prefix"] == "/opt/miniconda3",
+              f"bug reproduced: missing BASH_ENV file -> base Python ({p.get('prefix')})")
+        try:
+            te.canary(env, fixed=True)
+            check(False, "canary should stop a fixed run that is still on base Python")
+        except RuntimeError:
+            check(True, "canary stops a fixed run that is still on base Python")
+        check(not te.canary(env, fixed=False)["ok"], "canary only records (no raise) when the fix is off")
+        # the fix
+        te.activate_testbed(env)
+        check(env.config.env["BASH_ENV"] == te.ACTIVATE_FILE and env.config.env["PATH"].startswith(f"{d}/testbed"),
+              "BASH_ENV points at the activation file and PATH leads with testbed")
+        check(Path(te.ACTIVATE_FILE).read_text().strip() == te.ACTIVATE_LINE, "activation file holds the activation line")
+        p = te.canary(env, fixed=True)
+        check(p["ok"] and p["py"] == f"{d}/testbed/python",
+              f"after the fix every command runs testbed ({p.get('prefix')}, activation sourced={p.get('sourced')})")
+        env.config.env["BASH_ENV"] = str(d / "unreadable.sh")
+        p = te.canary(env, fixed=True)
+        check(p["ok"] and p["sourced"] == "0", "BASH_ENV skipped -> PATH fallback still gives testbed, and the probe says so")
+        check(env.execute({"command": "python"})["output"].strip() == te.TESTBED_PREFIX,
+              "a plain agent command (not the probe) also gets testbed")
+    finally:
+        te.ACTIVATE_FILE, te.ACTIVATE_LINE = saved[:2]
+        te.FALLBACK_ENV.clear(); te.FALLBACK_ENV.update(saved[2])
+    check("conda activate testbed" in te.ACTIVATE_LINE and not te.ACTIVATE_FILE.startswith(("/root", "~"))
+          and te.FALLBACK_ENV["PATH"].startswith(te.TESTBED_PREFIX + "/bin"),
+          "production activation mirrors SWE-bench's .bashrc line and lives outside HOME")
 
 
 if __name__ == "__main__":

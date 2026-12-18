@@ -1208,3 +1208,175 @@ between seeds).
   (b) a harness loop detector (same command and output k times) that triggers the summary
   early; (c) summary with the file locations forced in, to remove the WRONG_PLACE losses.
   If (a) recovers most of the gain, the summary's *content* is not what matters.
+
+## Flaw → evidence → fix → test, and where training is justified (Dec 16 2026)
+
+Pre-registration with full definitions, predictions and run commands:
+`docs/preregistration_flaws.md`. Flaw rules: `scripts/flaw_table.py`
+(`results/flaw_features.jsonl`, 2,654 runs: Qwen v2.1 64k ×3 seeds, and v1 runs of Qwen
+32k/64k/128k, MiMo-9B and Gemma-4-12B at 64k/128k). Ceilings and replay manifests:
+`scripts/build_replay_manifest.py`.
+
+**Decision rule.** A flaw is rule-fixable if its simplest harness rule recovers at least half of
+its expected ceiling at no more than 1.5× the cost. The expected ceiling is the sum over the
+flaw's failed runs of `p_solve`, the share of the 12 v2.1 runs of that task that resolved it.
+Training is justified only for flaws that need learning, or whose rule is too costly.
+
+| flaw (rule over the trajectory) | evidence (A1, Qwen3.5-9B, 64k, v2.1, 297 runs) | simplest fix | test that shows the fix works | status |
+|---|---|---|---|---|
+| **WRONG_ENV**: agent runs on conda base Python 3.11, not the task's testbed env | a harness bug: 914/1,188 runs print `/opt/miniconda3/bin/python`; about 87% `pip install` (pytz, sqlparse, `-e .`); in seed 1, 18 of 784 Django test commands printed a test summary, 133 died on an import error. Every model and budget. Not in The Complexity Trap's Docker runs (0/57) | `TESTBED_ENV=1`: testbed env first on PATH (cost: none) | T2: A1 + fix, 3 seeds, paired per task vs A1 v2.1 | fix written; smoke test first |
+| **LOOP**: ≥ 8 of 10 steps repeat an earlier command and output | 185/297 runs; fail 70% vs 56%; expected ceiling 23.0 runs (7.7 pt), the largest model flaw. 103 of 128 failed loop runs mostly re-read code (cat/grep/sed). Qwen at all budgets, MiMo 69/99; rare in Gemma (14/99) | `loop`: repeated output replaced by a pointer to its first step; one nudge to edit or submit at ≥ 5 repeats in 10 steps | T1: replay 66 runs from the first stuck step, rule vs no rule, 5 samples each | replay ready |
+| **UNTESTED**: patch with no test run after the last edit | 113/297; among patches resolve 53% untested vs 72% tested, breaks existing tests 22% vs 14%; ceiling 7.7 runs. Gemma never tests (0/145 patches) | `gate`: first untested submit refused once, told to run the existing tests | T1 replay (3 runs, descriptive); T3 full runs | ready; mostly needs T2 first, since tests cannot run in the wrong env |
+| **HUGE_OUTPUT**: one observation > 30k chars | 37/297, ceiling 6.1 runs (2.0 pt). Gemma's main flaw: 60/99 runs, fail 80% vs 54% | `trunc`: keep 6k head and 3k tail of outputs over 10k chars | T3 full runs; Gemma held-out prediction | ready |
+| **CUT_OFF**: patch taken at STOP mid-work | 44/297, ceiling 2.3 runs | `warn` at 80% of context | T1 replay (6 runs, descriptive) | ready, small |
+| **TOOL_UNUSED** (A3): ACM tools never called | 291/297 runs; ceiling 36.3 runs (12.2 pt) | harness-triggered compression at 95% (= A2) | already run: A2 vs A3 +14 pt, above the ceiling, but 2.2× tokens and 2× wall time | **rule-fixable but too costly** → learning justified by cost |
+| NO_EDIT, NOT_LOCALISED, SUMMARY_LOST | 9, 9 and 12 runs; ceilings ≤ 1.3 runs | none needed | — | too small to matter |
+
+**What this means.**
+- The largest single flaw is ours: the agent never ran in the task's environment. It hits every
+  run of every model and budget, so absolute numbers so far are depressed for all arms, though
+  arm comparisons share it. It must be fixed (T2) before any rule or training claim.
+- LOOP is the largest model flaw, and the summary arm's gain is mostly loop breaking. Whether a
+  cheap loop rule matches the summary (T1, T3) decides the main claim: if it does, the 2.2× cost
+  of summarization buys nothing a rule cannot; if not, the residual is what training should target.
+- The one flaw already classed as needing learning is TOOL_UNUSED, and the reason is cost, not
+  accuracy: harness compression fixes it at 2.2× tokens. That matches CLM's success-gated
+  efficiency framing: learn when and what to compress so the gain comes at lower cost.
+
+**Flaws in previous approaches** (evidence in the pre-registration):
+- **ACM:** its ReAct baseline has no graceful stop ("ends only when the model emits a final
+  answer or hits the 128K context cap"), which in our v1 harness lost 15/99 runs to overflow at
+  128k and halved ReAct at 64k. Its memory tools are left to an untrained model, which on SWE
+  calls them in 6 of 297 runs; its SWE gain over ReAct (1.9 pt, one run, no variance) is smaller
+  than our seed-to-seed churn and does not reproduce. Its SWE harness is not released.
+- **The Complexity Trap:** masking keeps the agent's commands, so loops continue under the fix
+  (43/89 of our mask OUT_OF_BUDGET runs reach 500 steps). Their Qwen3-32B trajectories rarely
+  loop (1/57), so the flaw appears at 9B, which their study does not cover.
+- **CLM:** finds the same under-management at 9B on TerminalBench (no context edits in half the
+  tasks); convergent evidence, not a flaw.
+- **mini-swe-agent on Singularity:** commands run outside the testbed env. Any HPC study using
+  it this way shares WRONG_ENV (root cause to confirm with the smoke test).
+
+**Not done yet.** The κ check (packet in `labels/kappa_flaws/`, needs two human coders), the
+smoke test, and runs T1 to T3. No verdict above except TOOL_UNUSED uses new data.
+
+## WRONG_ENV incident report (Dec 17 2026)
+
+**What happened.** Agent commands ran on conda's base Python 3.11 instead of the task's
+`testbed` env, in every run so far. Grading was never affected: the grader's eval script runs
+`source /opt/miniconda3/bin/activate; conda activate testbed` itself.
+
+**Root cause (from source; cluster confirmation pending).**
+- mini-swe-agent 2.4.6 runs each command as a fresh `singularity exec --contain --cleanenv
+  --fakeroot ... --writable <sandbox> bash -c CMD` (defaults in
+  `SingularityEnvironmentConfig`; our repo never set them).
+- `bash -c` is non-interactive, so it reads no .bashrc. mini-swe-agent's `swebench.yaml` sets
+  `BASH_ENV=/root/.bashrc` to fix that, and says so in a comment, but the config was written for
+  Docker.
+- Under `--contain`, singularity gives the container an empty home instead of the image's
+  `/root`. bash skips a missing BASH_ENV file without any message.
+- The testbed env is in the image (one agent listed `/opt/miniconda3/envs/testbed/`). No run
+  ever printed HOME or `/root`, so the `--contain` step is still a hypothesis.
+  `scripts/env_oracle.py` part 0 tests it flag by flag.
+- In time: it started with the first SWE-bench run in July 2026. Git history shows no change to
+  the exec flags, because we never set them.
+
+**How far it reached** (`scripts/env_incident.py`; 52 runs with raw messages, 4,821 task runs).
+- 90% of task runs show a signature: the base interpreter path, a pip install, or a missing
+  module. By model: Qwen 93%, Gemma 87%, MiMo 84%.
+- The bug is in every cluster (Tillicum and dumpling), budget (32k/64k/128k), harness version
+  (v1, v2, v2.1) and arm.
+- Only 174 task runs found the testbed env on their own, 160 of them MiMo.
+- The Complexity Trap's Docker trajectories (Qwen3-32B) show 0/57 pip installs. That is the
+  external reference for what a correct env looks like.
+
+**Impact** (Qwen 64k v2.1, 297 runs per arm).
+
+| arm | resolve | runs that tried a test | tried, none ran ("blinded") | executed test cmds that ran | died of env | Django pytest missing | misuse |
+|---|---|---|---|---|---|---|---|
+| none | 35% | 54% | 36% | 42% | 15% | 20% | 14% |
+| summarize | 48% | 83% | 46% | 41% | 15% | 17% | 18% |
+| acm | 34% | 58% | 43% | 38% | 17% | 23% | 16% |
+| mask | 36% | 54% | 36% | 32% | 11% | 21% | 22% |
+
+- **Testing was broken more often than it worked.** Of executed test commands, only 32% to 42%
+  ran.
+  - The env killed 11% to 17% outright: no pytz, asgiref, sqlparse, erfa or numpy, or old repo
+    code failing on Python 3.11 (`collections.Mapping` removed, unpicklable tracebacks, numpy 2).
+  - Another 17% to 23% were `python -m pytest` on Django. That may fail in testbed too, since
+    Django uses `runtests.py`. The oracle checks this.
+- **Many runs repaired the env themselves.** 81% of runs pip-installed dependencies and the
+  repo (`pip install -e .`), and the tests that ran imported `/testbed/django`. So tests that ran
+  tested the right code, on the wrong Python with newer dependencies. Only 2 runs installed
+  PyPI's Django.
+- **Direct cost is small.** About 6% of steps (median 6 to 12 per run) go to env repair.
+- **The resolve effect may be smaller than assumed.** Blinded runs resolve as often as runs
+  whose tests ran: A1 53% vs 52%, A2 58% vs 48%. Runs that never tried to test resolve 15% to
+  20%; that is selection, since those runs mostly ran out of budget first.
+  - The earlier "tested patches resolve 72% vs 53%" comparison mixes two things: being able to
+    test, and choosing to test.
+  - So the fixed-env gain must be measured, not inferred.
+- **Bias between arms: probably small, not zero.** Env repair takes a similar share of steps in
+  every arm (4% to 6%). The env-death rate per test command is similar (11% to 17%). Summarize
+  tries tests far more often (83% of runs vs 54%), so it is more exposed to the bug, not less.
+  - Nothing here suggests the bug manufactured A2's lead.
+  - But the lead was measured in a broken env, so A2 is rerun with the fix (T2, Amendment 2c).
+- **Codebook.** No failure class is mainly an env failure; env share is 2% to 6% in every
+  class. BROKE_EXISTING (171 runs) and WRONG_FIX (142) are where better testing could matter:
+  only 20% and 39% of those runs ever ran a test.
+- **External anchor.** A model card reports base Qwen3.5-4B at 44.8% on all 500 Verified tasks
+  with mini-swe-agent. Our 9B A1 is 34.7% on our 99-task subset. The subsets and budgets
+  differ, so this only hints that our absolute numbers are low. The card is unverified.
+
+**Why we missed it.**
+- The failure is quiet. bash ignores a missing BASH_ENV file, and the agent then repairs the env
+  with pip. Runs did not crash, and scores were plausible.
+- The grader activates its own env, so scoring could never reveal it.
+- We trusted a default config whose comment claimed to handle the env, without checking it on our
+  container runtime (Singularity, not Docker).
+- Our checks compared scores and read trajectories for model behaviour. None asked the
+  environment a question, such as "which python?" at step 0. The first agent to ask (an astropy
+  run) printed `/opt/miniconda3/bin/python3, Python 3.11.5` and nobody read it.
+- What would have caught it is a canary: one probe command at task start, recorded and asserted.
+  It exists now.
+
+**The fix** (`scripts/testbed_env.py`; `TESTBED_ENV=1` in `run_memory_swebench.py`).
+- Write the line SWE-bench puts in `/root/.bashrc` (`source conda.sh && conda activate testbed`)
+  to `/opt/swe_activate_testbed.sh` inside the persistent sandbox, and point BASH_ENV at it.
+  This does not depend on HOME.
+- Also set the testbed PATH and conda variables, so a skipped file still lands on testbed.
+- The activation exports a marker, so the probe can tell which mechanism worked.
+- Every task now writes `env_probe.json` (HOME, /root, BASH_ENV, sourced or not, which Python).
+  With the fix on, a task whose shell is not on testbed stops with an error.
+- `REPLAY_MANIFEST` together with `TESTBED_ENV=1` is refused, because replays must reproduce the
+  broken env.
+- 12 new offline checks reproduce the bug (missing BASH_ENV file → base Python) and cover the fix
+  and the fallback with real non-interactive bash. The suite passes 96/96.
+- While building the test, bash on this Mac silently skipped a readable BASH_ENV file inside the
+  test process. That is the same failure class, and it is why the PATH fallback and the "sourced"
+  marker exist.
+
+**The test that proves it** (`scripts/env_oracle.py`, Klone: `sbatch scripts/env_oracle.slurm`).
+- The grader is the oracle. For 3 Django and 2 astropy tasks, the grader's own eval script runs
+  inside the agent's exact shell, with the grader's env lines and `pip install -e .` removed.
+- Pass = the unpatched repo fails some FAIL_TO_PASS test, and with the gold patch SWE-bench's
+  `get_eval_report` says resolved.
+- Expected: broken env FAIL, fixed env PASS. A broken PASS would mean the oracle can't see the
+  bug.
+- Part 0 prints the flag-by-flag root-cause matrix.
+
+**After the fix** (pre-registered, `docs/preregistration_flaws.md` Amendment 2).
+- First a 20-task A/B (A1 and A2, seed 1, `configs/env_ab_20.txt`) against the broken seeds 1 to
+  3 on the same tasks: `scripts/env_incident.py --ab`.
+- Predictions:
+  - canary ok ≥ 99%;
+  - pip-install runs ≤ 10%;
+  - env deaths ≤ 2% of test commands;
+  - A1 executed tests that run ≥ 65%;
+  - A1 runs with a test that ran 18% → 35%;
+  - resolve A1 +5 (−5 to +15), A2 +3, A2 still ahead.
+- Then T2/T3 with A2 added (3 packed jobs). The resolve prediction is deliberately wide, given
+  the blinded-run finding above.
+
+**Not done yet.** Cluster confirmation of the root cause, the oracle run, the A/B and T2/T3.
+Nothing above has been verified in a real container.
