@@ -9,6 +9,7 @@
 #   uv                  user-space install
 #   .venv               vLLM 0.21.0 + pip CUDA toolkit, the version Tillicum served Qwen3.5 with
 #   agent-venv          mini-swe-agent 2.4.6 (the version every scored run used) + litellm
+#   eval-venv           swebench 5.0.2 (+ mini-swe-agent for the oracle's parity check)
 #   apptainer           unprivileged install, IF user namespaces allow it (Docker is not
 #                       available to our account; ask for the docker group in parallel)
 # Re-runnable: each step skips what already exists. SKIP_APPTAINER=1 to skip that step.
@@ -41,6 +42,13 @@ if [ ! -x agent-venv/bin/python ]; then
   agent-venv/bin/pip install "mini-swe-agent==2.4.6" "litellm[proxy]" fastapi datasets transformers
 fi
 agent-venv/bin/python -c "import minisweagent, transformers; print('mini-swe-agent', minisweagent.__version__, '| transformers', transformers.__version__)"
+
+echo "=== eval-venv (swebench 5.0.2, as on Klone and the Mac; for scoring and scripts/env_oracle.py)"
+if [ ! -x eval-venv/bin/python ]; then
+  uv venv --python 3.11 --seed eval-venv
+  eval-venv/bin/pip install "swebench==5.0.2" "mini-swe-agent==2.4.6"
+fi
+eval-venv/bin/python -c "import swebench, minisweagent; print('swebench', swebench.__version__, '| mini-swe-agent', minisweagent.__version__)"
 
 echo "=== containers"
 echo "user namespaces: max_user_namespaces=$(cat /proc/sys/user/max_user_namespaces 2>/dev/null || echo ?)" \
