@@ -25,12 +25,20 @@ line copy of its execute().
   python scripts/env_oracle.py                       # 3 django + 2 astropy, both modes
   python scripts/env_oracle.py --modes fixed --ids django__django-11099
 Writes results/env_oracle.json.
+
+A whole task list, split over jobs and resumable (scripts/check_sample_env.sh submits it):
+  python scripts/env_oracle.py --name strat100 --instance-file configs/verified_strat_100.txt --shard 0/10
+  python scripts/env_oracle.py --name strat100 --instance-file configs/verified_strat_100.txt --report
+--name runs the fixed shell only, writes one result per task to logs/env_oracle_<name>/<task>.json
+and skips tasks that already have one. --report joins them with the real grader's verdict on the
+same gold patches (logs/apptainer_eval/gold_<name>/) into results/env_oracle_<name>.json.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -113,14 +121,26 @@ def strip_env_lines(script):
     for line in script.splitlines():
         s = line.strip()
         if s in ("source /opt/miniconda3/bin/activate", "conda activate testbed") or \
-                (s.startswith(("python -m pip install", "pip install")) and " -e " in f" {s} "):
+                re.match(r"(python -m )?pip install\b.*\s(-e\s|\.$)", s):   # psf/requests uses `pip install .`
             dropped.append(s)
             continue
         out.append(line)
     return "\n".join(out) + "\n", dropped
 
 
-def run_eval(env, spec, row, patch, tag, logs):
+def new_files(patch):
+    """Paths a patch creates. The eval script cannot `git checkout` them away afterwards, and a
+    second `git apply` of the same test patch refuses as a whole while they exist."""
+    return re.findall(r"^diff --git a/\S+ b/(\S+)\nnew file mode", patch, re.M)
+
+
+def trim(text):
+    """Keep the test output. Before it the log is thousands of lines of `git show`."""
+    i = text.find(">>>>> Start Test Output")
+    return text[i:] if i >= 0 else "\n".join(text.splitlines()[-300:])
+
+
+def run_eval(env, spec, row, patch, tag, logs, short=False):
     from swebench.harness.grading import get_eval_report
     script, dropped = strip_env_lines(spec.eval_script)
     (env.sandbox_dir / "opt" / "oracle_eval.sh").write_text(script)
@@ -130,28 +150,33 @@ def run_eval(env, spec, row, patch, tag, logs):
         if a["returncode"] != 0:
             return {"error": "gold patch did not apply", "out": a["output"][-500:]}
     t = time.time()
+    stale = new_files(row["test_patch"])
+    if stale:
+        env.execute({"command": "cd /testbed && rm -f " + " ".join(stale)})
     r = env.execute({"command": "bash /opt/oracle_eval.sh 2>&1"}, timeout=1800)
     log = logs / f"{row['instance_id']}.{tag}.log"
     log.write_text(r["output"])
     rep = get_eval_report(spec, {"instance_id": row["instance_id"], "model_name_or_path": "oracle",
                                  "model_patch": patch or ""}, str(log), True)[row["instance_id"]]
+    if short:
+        log.write_text(trim(r["output"]))
     ts = rep.get("tests_status") or {}
     f2p = ts.get("FAIL_TO_PASS", {})
     p2p = ts.get("PASS_TO_PASS", {})
     return {"resolved": rep.get("resolved", False), "f2p_pass": len(f2p.get("success", [])),
             "f2p_fail": len(f2p.get("failure", [])), "p2p_fail": len(p2p.get("failure", [])),
-            "seconds": round(time.time() - t), "dropped_lines": dropped, "log": str(log.relative_to(ROOT)),
+            "timed_out": r["returncode"] == -1, "seconds": round(time.time() - t), "dropped_lines": dropped, "log": str(log.relative_to(ROOT)),
             "python_in_log": next((ln for ln in r["output"].splitlines() if "/opt/miniconda3" in ln and "python" in ln), "")[:160]}
 
 
-def oracle(row, spec, mode, sif_dir, logs):
+def oracle(row, spec, mode, sif_dir, logs, short=False):
     env = Sandbox(image_for(row, sif_dir), MSWEA_EXEC_ARGS, MSWEA_ENV)
     try:
         if mode == "fixed":
             activate_testbed(env)
         p = probe(env)
-        base = run_eval(env, spec, row, None, f"{mode}.nogold", logs)
-        gold = run_eval(env, spec, row, row["patch"], f"{mode}.gold", logs)
+        base = run_eval(env, spec, row, None, f"{mode}.nogold", logs, short)
+        gold = run_eval(env, spec, row, row["patch"], f"{mode}.gold", logs, short)
         # unpatched: some FAIL_TO_PASS test fails; gold: SWE-bench's own report says resolved
         ok = ("error" not in base and base["f2p_pass"] < len(spec.FAIL_TO_PASS) and gold.get("resolved", False))
         return {"probe": p, "nogold": base, "gold": gold, "oracle_pass": bool(ok)}
@@ -182,6 +207,59 @@ def root_cause(row, sif_dir):
     return rows
 
 
+def run_list(a, ids):
+    """One shard of a long list, fixed shell only. One file per task, so shards never collide."""
+    from swebench.harness.utils import load_swebench_dataset, make_test_spec
+    logs = ROOT / "logs" / f"env_oracle_{a.name}"
+    logs.mkdir(parents=True, exist_ok=True)
+    k, n = (int(x) for x in a.shard.split("/"))
+    ids = ids[k::n]
+    print(check_mswea_parity())
+    print(f"== {a.name} shard {a.shard}: {len(ids)} tasks")
+    rows = {r["instance_id"]: r for r in load_swebench_dataset(a.dataset, "test", ids)}
+    for iid in ids:
+        out = logs / f"{iid}.json"
+        if out.exists() and "error" not in json.loads(out.read_text()):
+            print(f"  {iid:36} done already", flush=True)
+            continue
+        try:
+            r = oracle(rows[iid], make_test_spec(rows[iid]), "fixed", a.sif_dir, logs, short=True)
+        except Exception as e:  # noqa: BLE001
+            err = (getattr(e, "stderr", None) or b"")
+            r = {"probe": {}, "nogold": {}, "gold": {}, "oracle_pass": False,
+                 "error": f"{type(e).__name__}: {str(e)[:300]} {err.decode('utf-8', 'replace')[-500:]}"}
+        tmp = out.with_suffix(".tmp")
+        tmp.write_text(json.dumps(r, indent=1))
+        tmp.replace(out)                      # a preempted job never leaves half a result
+        print(f"  {iid:36} {'PASS' if r['oracle_pass'] else 'FAIL'} {r.get('error', '')}", flush=True)
+
+
+def report(a, ids):
+    """Join the shell check with the real grader's verdict on the same gold patches."""
+    logs, grader = ROOT / "logs" / f"env_oracle_{a.name}", ROOT / "logs" / "apptainer_eval" / f"gold_{a.name}"
+    out, tail = {}, lambda p: p.read_text(errors="replace")[-3000:] if p.exists() else ""
+    for iid in ids:
+        j, g = logs / f"{iid}.json", grader / iid / "report.json"
+        r = json.loads(j.read_text()) if j.exists() else None
+        e = {"shell": "missing" if r is None else "error" if "error" in r else "pass" if r["oracle_pass"] else "fail",
+             "grader": "missing" if not g.exists() else "pass" if json.loads(g.read_text()).get("resolved") else "fail"}
+        if e["shell"] in ("fail", "error"):
+            e["shell_detail"] = r
+            e["shell_gold_tail"] = tail(logs / f"{iid}.fixed.gold.log")
+            e["shell_nogold_tail"] = tail(logs / f"{iid}.fixed.nogold.log")
+        if e["grader"] == "fail":
+            e["grader_tail"] = tail(grader / iid / "test_output.log")
+        out[iid] = e
+    dst = ROOT / "results" / f"env_oracle_{a.name}.json"
+    dst.write_text(json.dumps(out, indent=1))
+    for col in ("shell", "grader"):
+        print(f"{col:7}", {v: sum(e[col] == v for e in out.values()) for v in ("pass", "fail", "error", "missing")})
+    for iid, e in out.items():
+        if (e["shell"], e["grader"]) != ("pass", "pass"):
+            print(f"  {iid:36} shell={e['shell']:8} grader={e['grader']}")
+    print(f"wrote {dst.relative_to(ROOT)}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--ids", default=",".join(DEFAULT_IDS))
@@ -189,9 +267,18 @@ def main():
     ap.add_argument("--sif-dir", default=os.environ.get("SWEBENCH_SIF_DIR", ""))
     ap.add_argument("--dataset", default="SWE-bench/SWE-bench_Verified")
     ap.add_argument("--skip-root-cause", action="store_true")
+    ap.add_argument("--name", default="", help="run or report a whole task list under this name")
+    ap.add_argument("--instance-file", default="configs/verified_strat_100.txt", help="used with --name")
+    ap.add_argument("--shard", default="0/1", help="k/n: every n-th task starting at k")
+    ap.add_argument("--report", action="store_true")
     a = ap.parse_args()
+    listed = (ROOT / a.instance_file).read_text().replace(",", "\n").split() if a.name else []
+    if a.report:
+        return report(a, listed) if a.name else sys.exit("--report needs --name")
     if not EXE:
         sys.exit("no singularity/apptainer on PATH (module load apptainer?)")
+    if a.name:
+        return run_list(a, listed)
     from swebench.harness.utils import load_swebench_dataset, make_test_spec
     ids = [i for i in a.ids.split(",") if i]
     rows = {r["instance_id"]: r for r in load_swebench_dataset(a.dataset, "test", ids)}
