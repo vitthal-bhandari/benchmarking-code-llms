@@ -313,8 +313,8 @@ echo ">>> [driver] Model: $AGENT_MODEL_NAME | Slice: $SLICE | Workers: $WORKERS 
     elif [ -n "${INSTANCE_IDS:-}" ]; then
       MEM_ID_ARGS=(--instance-ids "$INSTANCE_IDS")
     fi
-    run_policy() {  # $1 = policy, $2 = output dir
-      LITELLM_MODEL_REGISTRY_PATH=configs/registry.json \
+    run_policy() {  # $1 = policy, $2 = output dir, $3 = harness rules (dot-separated, or "manifest")
+      RULES="${3:-${RULES:-}}" LITELLM_MODEL_REGISTRY_PATH=configs/registry.json \
       python scripts/run_memory_swebench.py \
         -m "$AGENT_MODEL_NAME" \
         -c swebench.yaml -c "$API_OVERRIDE" \
@@ -330,10 +330,14 @@ echo ">>> [driver] Model: $AGENT_MODEL_NAME | Slice: $SLICE | Workers: $WORKERS 
       # PACK mode: every arm runs at once against this job's single vLLM server.
       # OUTPUT_DIR carries a literal @ARM@; each arm gets its own dir and log.
       PIDS=()
+      # A token may carry harness rules: none:loop.gate (rules), none:manifest (replay rule),
+      # none: (explicitly no rules). The dir and log names use '-' for ':'.
       for POL in ${MEMORY_POLICIES//+/ }; do
-        ODIR="${OUTPUT_DIR//@ARM@/$POL}"
-        echo ">>> [pack] $POL -> $ODIR (log: logs/${SLURM_JOB_ID:-local}_${POL}.log)"
-        run_policy "$POL" "$ODIR" > "logs/${SLURM_JOB_ID:-local}_${POL}.log" 2>&1 &
+        ARM="${POL%%:*}"; RS=""; [[ "$POL" == *:* ]] && RS="${POL#*:}"
+        PTAG="${POL//:/-}"; PTAG="${PTAG%-}"; [[ "$POL" == *: ]] && PTAG="${ARM}-norule"
+        ODIR="${OUTPUT_DIR//@ARM@/$PTAG}"
+        echo ">>> [pack] $POL -> $ODIR (log: logs/${SLURM_JOB_ID:-local}_${PTAG}.log)"
+        run_policy "$ARM" "$ODIR" "$RS" > "logs/${SLURM_JOB_ID:-local}_${PTAG}.log" 2>&1 &
         PIDS+=($!)
       done
       RC=0; for P in "${PIDS[@]}"; do wait "$P" || RC=1; done

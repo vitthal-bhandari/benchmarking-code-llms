@@ -1014,3 +1014,369 @@ shares are highest in the low-cap batches.
 - Heuristic caveats: "edited" is a regex over commands (sed -i, redirects into /testbed,
   python writes), so it is approximate. "Opened a gold file" counts any command that names
   the file. Restart is a regex on the first reasoning after a compression.
+
+## Harness v2.1 at 64k, 3 seeds: ReAct vs ACM (Dec 16 2026)
+
+Qwen3.5-9B, 99 tasks, 64k, 500 steps, 150 min task cap, seeds 1-3 (vLLM sampling seed),
+two arms packed per H200. Runs `runs/qwen35-9b-v2.1_{none,acm}_s{1,2,3}_tillicum_*`,
+scored on Klone (297/297 per arm, 0 infra failures). Summary and mask arms: scoring.
+
+| arm | s1 | s2 | s3 | mean (sd) | solved by any seed |
+|---|--:|--:|--:|---|--:|
+| none (ReAct) | 31 | 36 | 37 | 34.7 (3.2) | 50 |
+| acm | 38 | 34 | 28 | 33.3 (5.0) | 49 |
+
+**Finding 1: the v2.1 harness fixes alone double ReAct.** v1 ReAct at 64k scored 17-19.
+v2.1 ReAct scores 31-37, level with v1's memory arms (A2 36.5, A3 34.3). Most of v1's
+"memory beats no memory" gap at 64k was the missing graceful stop, not memory.
+
+**Finding 2: ACM is not used, so this run cannot test it.** Without the v1 compress nudge,
+Qwen called `manage_context` in **6 of 297** tasks and `query_memory` in none. v2.1 ACM is
+ReAct with two unused tools. The 1.4-task gap is noise: per task (0-3 seeds solved), ACM
+is better on 14, worse on 18, tied on 67; paired sign-flip test p = 0.71.
+
+**Finding 3: seed noise is larger than any arm effect.** Seed 1 vs seeds 2/3 of the
+*same* arm disagree on 16-24 tasks. ACM's seed range (28-38) spans ReAct's mean. A single
+seed per arm cannot separate methods at this scale.
+
+How runs end (pooled over 3 seeds, n / resolved / empty diff):
+
+| arm | submit_patch | forced at STOP | overflow (no submit) |
+|---|---|---|---|
+| none | 146 / 82 / 16 | 146 / 22 / 102 | 5 / 0 / 5 |
+| acm | 184 / 82 / 53 | 109 / 18 / 64 | 3 / 0 / 3 |
+
+- Half of ReAct runs reach the 95% STOP; 70% of those have made no edit. The binding
+  constraint at 64k is exploration burning context before any edit.
+- ACM obeys the STOP more often than ReAct, by calling `submit_patch` (often with nothing
+  edited: 53 empty submits vs 16), not by compressing first.
+- Patch precision is the same (60% vs 57% of non-empty patches resolve). ACM's patches
+  fail to apply more often (16 vs 5).
+- Cost per task: ReAct 127 steps / 3.65M prompt tokens; ACM 147 steps / 4.30M.
+
+**Implications.**
+- The advisor's causal question (do memory edits cause success?) needs runs where edits
+  actually happen. In v2.1 the tool alone does not induce them. Options: the v1 nudge
+  (confounds nudge with memory), or a harness-triggered ACM edit at a fixed threshold
+  (ACM's own memory format, harness's timing), compared with A2 on the same timing.
+- Any arm comparison needs 3+ seeds and a paired per-task test.
+
+### Why tasks flip between seeds, and a failure codebook (Dec 16 2026)
+
+Source: every ReAct and ACM run (594), via `scripts/analyze_v21.py` →
+`results/v21_traj_features.jsonl`. Milestones come from the commands in `raw_messages.json`,
+outcomes from the grader report, "right file" from the gold patch. About ten trajectories were
+read in full to check that the codes match what happened.
+
+**Codebook** (first match wins; simple on purpose):
+
+| code | plain meaning | ReAct | ACM |
+|---|---|--:|--:|
+| NOT_FOUND | no patch; never looked at a file the fix belongs in | 8 (4%) | 14 (7%) |
+| OUT_OF_BUDGET | no patch; found the file, ran out of context before editing it | 115 (60%) | 107 (54%) |
+| WRONG_PLACE | patch only touches files the fix does not belong in | 4 (2%) | 7 (4%) |
+| BROKE_EXISTING | patch breaks code that worked (an old test fails, or the code no longer imports) | 32 (17%) | 44 (22%) |
+| WRONG_FIX | right file, nothing broken, but the issue is still not fixed | 34 (18%) | 25 (13%) |
+| failed runs | | 193 | 197 |
+
+Two flags explain most of the codes:
+- **stuck**: a 10-step stretch where at least 8 steps rerun an earlier command and get the
+  *same output* (no new information).
+- **cut_off**: the patch was taken by the harness at the STOP, step or time limit, not
+  submitted by the agent.
+
+**What each code looks like in the trajectories.**
+- *OUT_OF_BUDGET is a loop problem, not a search problem.* The agent finds the right file by
+  step 3-4, like solved runs. Then half its steps (median 51%) repeat earlier commands with
+  identical output, against 26% in solved runs. Typical loops: the same empty `grep` 186 times
+  (django-11964); a correct fix written into `/tmp/fix.patch` 38 times and never applied
+  (astropy-14309); near-identical `grep -A 30 | grep -B 30` chains whose large outputs fill
+  the context in 78 steps (django-11299). Only 16 of 244 empty-patch runs ever wrote to a gold
+  file.
+- *BROKE_EXISTING is often a half-finished edit.* 47% were cut off by the harness, not
+  submitted. 27 of 57 test-breaking patches fix the issue's tests but break one old test (for
+  example, the right guard placed one line too early in django-11451). 19 more make the code
+  fail to import, 8 of them by "fixing" numpy-compatibility code in files the task never
+  touches (the agent's environment drifted after `pip install`).
+- *WRONG_FIX is the right place with the wrong logic.* 55 of 59 edit the same region as the
+  gold patch; 51 pass none of the issue's tests. Different seeds pick different hypotheses for
+  the same bug (astropy-13579: one seed computes the dropped world value; another keeps the
+  placeholder `1.0`).
+- *NOT_FOUND and WRONG_PLACE are rare* (9% together): localisation is not the bottleneck.
+
+**Why the same task flips between seeds.** 61 tasks flip in at least one arm (29 ReAct, 32
+ACM); they hold 93 failed runs with a solved sibling of the same arm.
+
+| failed run's code | n | what differs from the solved seed |
+|---|--:|---|
+| OUT_OF_BUDGET / NOT_FOUND | 58 | both seeds loop; the failed one loops longer and runs out of context |
+| BROKE_EXISTING / WRONG_FIX / WRONG_PLACE | 35 | a different fix hypothesis, or cut off mid-edit |
+
+- **Most flips (62%) are a race against the context limit.** 50 of the 58 solved siblings
+  *also* hit the 95% STOP. They made their first edit to the gold file at step 69 (median),
+  before the failed seed's STOP at step 118. Both seeds got stuck; the failed seed spent 72
+  steps repeating itself, the solved seed 33. Whether the agent escapes a loop before the
+  context fills is close to a coin flip, so the outcome flips.
+- **The rest are the model sampling a different fix.** In 30 of 35 the two seeds edit the
+  same files; the failed seed's logic is wrong or misplaced. 14 of the 35 were cut off mid-edit
+  by the STOP (8 of the solved siblings were too, but finished in time).
+- Test running is a weak separator: 22 of 35 failed seeds ran tests, against 27 of the solved
+  ones. Across all patches, runs that ran tests resolve 64% vs 40%.
+
+**Implications.**
+- At 64k, the main failure is wasted context, not wrong localisation: 57% of failures are
+  OUT_OF_BUDGET, and most of those are repetition loops. A memory method can only help by
+  breaking loops or freeing context *before* the edit. Masking old outputs frees context but
+  does not stop a loop; a cheap harness-side loop detector (same command, same output, k
+  times) is an obvious baseline to add.
+- Seed flips are mostly the same mechanism, so seed noise and the 64k budget are linked:
+  more context, or fewer wasted steps, should cut flips as well as failures.
+- Caveats: "found the file" means a command names it; "stuck" catches exact repeats only, so
+  near-duplicate loops (django-11299) are undercounted; 59% of solved runs also trip the stuck
+  flag at least once, so the share of repeated steps, not the flag, is the separating measure.
+
+### All four arms at 64k, 3 seeds (Dec 16 2026)
+
+All 12 runs scored on Klone (99/99 each, 0 infra failures). Paired test: per task, solved
+seeds of the arm minus solved seeds of ReAct, sign-flip permutation over tasks.
+
+| arm | s1 | s2 | s3 | mean (sd) | solved by any seed | vs ReAct per task (better / worse) | p | steps / task | prompt tokens / task |
+|---|--:|--:|--:|---|--:|---|--:|--:|--:|
+| none (ReAct) | 31 | 36 | 37 | 34.7 (3.2) | 50 | | | 127 | 3.7M |
+| summarize | 52 | 44 | 46 | **47.3 (4.2)** | 63 | 34 / 8 | < 0.001 | 291 | 8.1M |
+| mask | 36 | 36 | 35 | 35.7 (0.6) | 49 | 17 / 15 | 0.80 | 299 | 7.5M |
+| acm | 38 | 34 | 28 | 33.3 (5.0) | 49 | 14 / 18 | 0.71 | 147 | 4.3M |
+
+**Finding 1: the summary arm is the only one that beats ReAct, by 12.6 tasks (+36%).** It is
+better on 34 tasks and worse on 8. It also costs about 2.2x the tokens and 2x the wall time,
+because it keeps working where ReAct runs out of context.
+
+**Finding 2: more steps alone do not explain the gain.** Masking runs as many steps as the
+summary arm (299 vs 291) and gains nothing (35.7, p = 0.80).
+
+**Finding 3: the summary helps by breaking repetition loops.**
+- Of the 52 same-seed cases where the summary arm solved a task and ReAct did not, 40 were
+  ReAct OUT_OF_BUDGET runs.
+- In the 20 steps before a summary, 52% of steps repeat an earlier command with the same
+  output; in the 20 steps after, 17%. Most runs get one summary (median 1).
+- Example, django-10914 seed 1: the agent ran `sed -n '216,220p' storage.py` over and over
+  from step 53 to step 373. The summary came at step 374; the next step stated the cause, the
+  edit followed at step 406, and the task resolved. ReAct on the same seed ran out of context.
+- Caveat: the summary fires when the context is 95% full, which is also when loops have
+  piled up, so the before/after drop is partly selection. ReAct loops, however, usually
+  last until the context ends, so a drop of this size is unlikely without the summary.
+
+**Finding 4: masking does not break loops.** It removes old *outputs* but keeps every old
+*command* in view, and loop commands are short. Masked runs that fail without a patch spend
+59% of their steps repeating (ReAct: 47%). 43 of the 89 reach the 500-step limit with no edit.
+Example, django-11532 seed 3: the same `git log --grep` 123 times, chasing a test the issue
+mentions instead of fixing the code. Masked repeats also reach further back (median 83 steps
+vs 43 for ReAct), which fits re-running commands whose outputs were masked.
+
+**Failure codebook, all four arms** (share of failed runs):
+
+| code | none | summarize | mask | acm |
+|---|--:|--:|--:|--:|
+| NOT_FOUND | 4% | 2% | 6% | 7% |
+| OUT_OF_BUDGET | **60%** | 24% | 47% | 54% |
+| WRONG_PLACE | 2% | 12% | 5% | 4% |
+| BROKE_EXISTING | 17% | 32% | 24% | 22% |
+| WRONG_FIX | 18% | 30% | 19% | 13% |
+| failed runs | 193 | 155 | 190 | 197 |
+
+- The summary arm moves the bottleneck from running out to fixing badly: OUT_OF_BUDGET falls
+  from 115 runs to 37, while wrong or harmful patches rise from 70 to 115. Its patch precision
+  is a little lower (55% vs 60%).
+- **The summary arm has one failure ReAct lacks: it forgets where the fix goes.** WRONG_PLACE
+  rises from 4 to 18. In 10 of the 15 with a summary, the agent had opened the right file
+  before the first summary, then patched elsewhere after it.
+- Its remaining OUT_OF_BUDGET runs are still loops (86% stuck), now ending at the 500-step
+  or 150-minute limit instead of the context limit.
+
+**Seed flips in the new arms.** Summary: 33 flip tasks; 32 of 47 failed runs did make a patch
+(different fix, or cut off mid-edit in 13). Once loops are broken, flips come from the choice
+of fix rather than from the race against the context limit. Mask: 29 flip tasks; the failed
+no-patch runs repeat far more than their solved seeds (354 vs 98 repeated steps). Mask's
+small seed sd (0.6) hides the same per-task churn as the other arms (21-22 tasks disagree
+between seeds).
+
+**Implications for the causal question.**
+- The best-supported mechanism is: repetition loops feed themselves because the repeated
+  commands stay in context, and a summary removes them.
+- That is testable directly, with the same triggers as the summary arm:
+  (a) reset the history at 95% *without* a summary (only the task and the current diff);
+  (b) a harness loop detector (same command and output k times) that triggers the summary
+  early; (c) summary with the file locations forced in, to remove the WRONG_PLACE losses.
+  If (a) recovers most of the gain, the summary's *content* is not what matters.
+
+## Flaw → evidence → fix → test, and where training is justified (Dec 16 2026)
+
+Pre-registration with full definitions, predictions and run commands:
+`docs/preregistration_flaws.md`. Flaw rules: `scripts/flaw_table.py`
+(`results/flaw_features.jsonl`, 2,654 runs: Qwen v2.1 64k ×3 seeds, and v1 runs of Qwen
+32k/64k/128k, MiMo-9B and Gemma-4-12B at 64k/128k). Ceilings and replay manifests:
+`scripts/build_replay_manifest.py`.
+
+**Decision rule.** A flaw is rule-fixable if its simplest harness rule recovers at least half of
+its expected ceiling at no more than 1.5× the cost. The expected ceiling is the sum over the
+flaw's failed runs of `p_solve`, the share of the 12 v2.1 runs of that task that resolved it.
+Training is justified only for flaws that need learning, or whose rule is too costly.
+
+| flaw (rule over the trajectory) | evidence (A1, Qwen3.5-9B, 64k, v2.1, 297 runs) | simplest fix | test that shows the fix works | status |
+|---|---|---|---|---|
+| **WRONG_ENV**: agent runs on conda base Python 3.11, not the task's testbed env | a harness bug: 914/1,188 runs print `/opt/miniconda3/bin/python`; about 87% `pip install` (pytz, sqlparse, `-e .`); in seed 1, 18 of 784 Django test commands printed a test summary, 133 died on an import error. Every model and budget. Not in The Complexity Trap's Docker runs (0/57) | `TESTBED_ENV=1`: testbed env first on PATH (cost: none) | T2: A1 + fix, 3 seeds, paired per task vs A1 v2.1 | fix written; smoke test first |
+| **LOOP**: ≥ 8 of 10 steps repeat an earlier command and output | 185/297 runs; fail 70% vs 56%; expected ceiling 23.0 runs (7.7 pt), the largest model flaw. 103 of 128 failed loop runs mostly re-read code (cat/grep/sed). Qwen at all budgets, MiMo 69/99; rare in Gemma (14/99) | `loop`: repeated output replaced by a pointer to its first step; one nudge to edit or submit at ≥ 5 repeats in 10 steps | T1: replay 66 runs from the first stuck step, rule vs no rule, 5 samples each | replay ready |
+| **UNTESTED**: patch with no test run after the last edit | 113/297; among patches resolve 53% untested vs 72% tested, breaks existing tests 22% vs 14%; ceiling 7.7 runs. Gemma never tests (0/145 patches) | `gate`: first untested submit refused once, told to run the existing tests | T1 replay (3 runs, descriptive); T3 full runs | ready; mostly needs T2 first, since tests cannot run in the wrong env |
+| **HUGE_OUTPUT**: one observation > 30k chars | 37/297, ceiling 6.1 runs (2.0 pt). Gemma's main flaw: 60/99 runs, fail 80% vs 54% | `trunc`: keep 6k head and 3k tail of outputs over 10k chars | T3 full runs; Gemma held-out prediction | ready |
+| **CUT_OFF**: patch taken at STOP mid-work | 44/297, ceiling 2.3 runs | `warn` at 80% of context | T1 replay (6 runs, descriptive) | ready, small |
+| **TOOL_UNUSED** (A3): ACM tools never called | 291/297 runs; ceiling 36.3 runs (12.2 pt) | harness-triggered compression at 95% (= A2) | already run: A2 vs A3 +14 pt, above the ceiling, but 2.2× tokens and 2× wall time | **rule-fixable but too costly** → learning justified by cost |
+| NO_EDIT, NOT_LOCALISED, SUMMARY_LOST | 9, 9 and 12 runs; ceilings ≤ 1.3 runs | none needed | — | too small to matter |
+
+**What this means.**
+- The largest single flaw is ours: the agent never ran in the task's environment. It hits every
+  run of every model and budget, so absolute numbers so far are depressed for all arms, though
+  arm comparisons share it. It must be fixed (T2) before any rule or training claim.
+- LOOP is the largest model flaw, and the summary arm's gain is mostly loop breaking. Whether a
+  cheap loop rule matches the summary (T1, T3) decides the main claim: if it does, the 2.2× cost
+  of summarization buys nothing a rule cannot; if not, the residual is what training should target.
+- The one flaw already classed as needing learning is TOOL_UNUSED, and the reason is cost, not
+  accuracy: harness compression fixes it at 2.2× tokens. That matches CLM's success-gated
+  efficiency framing: learn when and what to compress so the gain comes at lower cost.
+
+**Flaws in previous approaches** (evidence in the pre-registration):
+- **ACM:** its ReAct baseline has no graceful stop ("ends only when the model emits a final
+  answer or hits the 128K context cap"), which in our v1 harness lost 15/99 runs to overflow at
+  128k and halved ReAct at 64k. Its memory tools are left to an untrained model, which on SWE
+  calls them in 6 of 297 runs; its SWE gain over ReAct (1.9 pt, one run, no variance) is smaller
+  than our seed-to-seed churn and does not reproduce. Its SWE harness is not released.
+- **The Complexity Trap:** masking keeps the agent's commands, so loops continue under the fix
+  (43/89 of our mask OUT_OF_BUDGET runs reach 500 steps). Their Qwen3-32B trajectories rarely
+  loop (1/57), so the flaw appears at 9B, which their study does not cover.
+- **CLM:** finds the same under-management at 9B on TerminalBench (no context edits in half the
+  tasks); convergent evidence, not a flaw.
+- **mini-swe-agent on Singularity:** commands run outside the testbed env. Any HPC study using
+  it this way shares WRONG_ENV (root cause to confirm with the smoke test).
+
+**Not done yet.** The κ check (packet in `labels/kappa_flaws/`, needs two human coders), the
+smoke test, and runs T1 to T3. No verdict above except TOOL_UNUSED uses new data.
+
+## WRONG_ENV incident report (Dec 17 2026)
+
+**What happened.** Agent commands ran on conda's base Python 3.11 instead of the task's
+`testbed` env, in every run so far. Grading was never affected: the grader's eval script runs
+`source /opt/miniconda3/bin/activate; conda activate testbed` itself.
+
+**Root cause (from source; cluster confirmation pending).**
+- mini-swe-agent 2.4.6 runs each command as a fresh `singularity exec --contain --cleanenv
+  --fakeroot ... --writable <sandbox> bash -c CMD` (defaults in
+  `SingularityEnvironmentConfig`; our repo never set them).
+- `bash -c` is non-interactive, so it reads no .bashrc. mini-swe-agent's `swebench.yaml` sets
+  `BASH_ENV=/root/.bashrc` to fix that, and says so in a comment, but the config was written for
+  Docker.
+- Under `--contain`, singularity gives the container an empty home instead of the image's
+  `/root`. bash skips a missing BASH_ENV file without any message.
+- The testbed env is in the image (one agent listed `/opt/miniconda3/envs/testbed/`). No run
+  ever printed HOME or `/root`, so the `--contain` step is still a hypothesis.
+  `scripts/env_oracle.py` part 0 tests it flag by flag.
+- In time: it started with the first SWE-bench run in July 2026. Git history shows no change to
+  the exec flags, because we never set them.
+
+**How far it reached** (`scripts/env_incident.py`; 52 runs with raw messages, 4,821 task runs).
+- 90% of task runs show a signature: the base interpreter path, a pip install, or a missing
+  module. By model: Qwen 93%, Gemma 87%, MiMo 84%.
+- The bug is in every cluster (Tillicum and dumpling), budget (32k/64k/128k), harness version
+  (v1, v2, v2.1) and arm.
+- Only 174 task runs found the testbed env on their own, 160 of them MiMo.
+- The Complexity Trap's Docker trajectories (Qwen3-32B) show 0/57 pip installs. That is the
+  external reference for what a correct env looks like.
+
+**Impact** (Qwen 64k v2.1, 297 runs per arm).
+
+| arm | resolve | runs that tried a test | tried, none ran ("blinded") | executed test cmds that ran | died of env | Django pytest missing | misuse |
+|---|---|---|---|---|---|---|---|
+| none | 35% | 54% | 36% | 42% | 15% | 20% | 14% |
+| summarize | 48% | 83% | 46% | 41% | 15% | 17% | 18% |
+| acm | 34% | 58% | 43% | 38% | 17% | 23% | 16% |
+| mask | 36% | 54% | 36% | 32% | 11% | 21% | 22% |
+
+- **Testing was broken more often than it worked.** Of executed test commands, only 32% to 42%
+  ran.
+  - The env killed 11% to 17% outright: no pytz, asgiref, sqlparse, erfa or numpy, or old repo
+    code failing on Python 3.11 (`collections.Mapping` removed, unpicklable tracebacks, numpy 2).
+  - Another 17% to 23% were `python -m pytest` on Django. That may fail in testbed too, since
+    Django uses `runtests.py`. The oracle checks this.
+- **Many runs repaired the env themselves.** 81% of runs pip-installed dependencies and the
+  repo (`pip install -e .`), and the tests that ran imported `/testbed/django`. So tests that ran
+  tested the right code, on the wrong Python with newer dependencies. Only 2 runs installed
+  PyPI's Django.
+- **Direct cost is small.** About 6% of steps (median 6 to 12 per run) go to env repair.
+- **The resolve effect may be smaller than assumed.** Blinded runs resolve as often as runs
+  whose tests ran: A1 53% vs 52%, A2 58% vs 48%. Runs that never tried to test resolve 15% to
+  20%; that is selection, since those runs mostly ran out of budget first.
+  - The earlier "tested patches resolve 72% vs 53%" comparison mixes two things: being able to
+    test, and choosing to test.
+  - So the fixed-env gain must be measured, not inferred.
+- **Bias between arms: probably small, not zero.** Env repair takes a similar share of steps in
+  every arm (4% to 6%). The env-death rate per test command is similar (11% to 17%). Summarize
+  tries tests far more often (83% of runs vs 54%), so it is more exposed to the bug, not less.
+  - Nothing here suggests the bug manufactured A2's lead.
+  - But the lead was measured in a broken env, so A2 is rerun with the fix (T2, Amendment 2c).
+- **Codebook.** No failure class is mainly an env failure; env share is 2% to 6% in every
+  class. BROKE_EXISTING (171 runs) and WRONG_FIX (142) are where better testing could matter:
+  only 20% and 39% of those runs ever ran a test.
+- **External anchor.** A model card reports base Qwen3.5-4B at 44.8% on all 500 Verified tasks
+  with mini-swe-agent. Our 9B A1 is 34.7% on our 99-task subset. The subsets and budgets
+  differ, so this only hints that our absolute numbers are low. The card is unverified.
+
+**Why we missed it.**
+- The failure is quiet. bash ignores a missing BASH_ENV file, and the agent then repairs the env
+  with pip. Runs did not crash, and scores were plausible.
+- The grader activates its own env, so scoring could never reveal it.
+- We trusted a default config whose comment claimed to handle the env, without checking it on our
+  container runtime (Singularity, not Docker).
+- Our checks compared scores and read trajectories for model behaviour. None asked the
+  environment a question, such as "which python?" at step 0. The first agent to ask (an astropy
+  run) printed `/opt/miniconda3/bin/python3, Python 3.11.5` and nobody read it.
+- What would have caught it is a canary: one probe command at task start, recorded and asserted.
+  It exists now.
+
+**The fix** (`scripts/testbed_env.py`; `TESTBED_ENV=1` in `run_memory_swebench.py`).
+- Write the line SWE-bench puts in `/root/.bashrc` (`source conda.sh && conda activate testbed`)
+  to `/opt/swe_activate_testbed.sh` inside the persistent sandbox, and point BASH_ENV at it.
+  This does not depend on HOME.
+- Also set the testbed PATH and conda variables, so a skipped file still lands on testbed.
+- The activation exports a marker, so the probe can tell which mechanism worked.
+- Every task now writes `env_probe.json` (HOME, /root, BASH_ENV, sourced or not, which Python).
+  With the fix on, a task whose shell is not on testbed stops with an error.
+- `REPLAY_MANIFEST` together with `TESTBED_ENV=1` is refused, because replays must reproduce the
+  broken env.
+- 12 new offline checks reproduce the bug (missing BASH_ENV file → base Python) and cover the fix
+  and the fallback with real non-interactive bash. The suite passes 96/96.
+- While building the test, bash on this Mac silently skipped a readable BASH_ENV file inside the
+  test process. That is the same failure class, and it is why the PATH fallback and the "sourced"
+  marker exist.
+
+**The test that proves it** (`scripts/env_oracle.py`, Klone: `sbatch scripts/env_oracle.slurm`).
+- The grader is the oracle. For 3 Django and 2 astropy tasks, the grader's own eval script runs
+  inside the agent's exact shell, with the grader's env lines and `pip install -e .` removed.
+- Pass = the unpatched repo fails some FAIL_TO_PASS test, and with the gold patch SWE-bench's
+  `get_eval_report` says resolved.
+- Expected: broken env FAIL, fixed env PASS. A broken PASS would mean the oracle can't see the
+  bug.
+- Part 0 prints the flag-by-flag root-cause matrix.
+
+**After the fix** (pre-registered, `docs/preregistration_flaws.md` Amendment 2).
+- First a 20-task A/B (A1 and A2, seed 1, `configs/env_ab_20.txt`) against the broken seeds 1 to
+  3 on the same tasks: `scripts/env_incident.py --ab`.
+- Predictions:
+  - canary ok ≥ 99%;
+  - pip-install runs ≤ 10%;
+  - env deaths ≤ 2% of test commands;
+  - A1 executed tests that run ≥ 65%;
+  - A1 runs with a test that ran 18% → 35%;
+  - resolve A1 +5 (−5 to +15), A2 +3, A2 still ahead.
+- Then T2/T3 with A2 added (3 packed jobs). The resolve prediction is deliberately wide, given
+  the blinded-run finding above.
+
+**Not done yet.** Cluster confirmation of the root cause, the oracle run, the A/B and T2/T3.
+Nothing above has been verified in a real container.

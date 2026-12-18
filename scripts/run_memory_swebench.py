@@ -41,7 +41,15 @@ from minisweagent.run.benchmarks.swebench import (
 from minisweagent.utils.serialize import recursive_merge
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from testbed_env import activate_testbed, check_flags, probe  # noqa: E402
 from memory_agent import MemoryAgent, build_system_addendum, patch_instance_template_v21  # noqa: E402
+
+# Counterfactual replay (docs/preregistration_flaws.md): REPLAY_MANIFEST is a JSON file
+# {"src_run": "runs/<A1 run>", "entries": {instance_id: {"step": k, "rule": r, "flaw": f}}}.
+# RULES=manifest gives each instance its entry's rule; RULES= (empty) is the no-rule control.
+REPLAY = json.loads(Path(os.environ["REPLAY_MANIFEST"]).read_text()) if os.environ.get("REPLAY_MANIFEST") else None
+# TESTBED_ENV=1: run agent commands in the task's testbed conda env (scripts/testbed_env.py).
+FIX_ENV = os.environ.get("TESTBED_ENV") == "1"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("run_memory")
@@ -83,7 +91,22 @@ def process_instance(instance: dict, output_dir: Path, config: dict, mem_cfg: di
     extra_info = {}
     try:
         env = local_sif_env(config, instance)
-        agent = MemoryAgent(model, env, **mem_cfg, **config.get("agent", {}))
+        if FIX_ENV:
+            activate_testbed(env)
+        # canary: which Python does the agent's shell run? Always recorded; fatal only with the fix on.
+        env_probe = probe(env)
+        (inst_dir / "env_probe.json").write_text(json.dumps(env_probe, indent=1))
+        if FIX_ENV and not env_probe["ok"]:
+            raise RuntimeError(f"env canary failed: agent shell runs {env_probe.get('prefix')!r} ({env_probe})")
+        cfg = dict(mem_cfg)
+        if REPLAY:
+            e = REPLAY["entries"][iid]
+            cfg["replay"] = {"raw": str(Path(REPLAY["src_run"]) / iid / "raw_messages.json"), "step": e["step"]}
+            if cfg.get("rules") == "manifest":
+                cfg["rules"] = e["rule"]
+        if cfg.get("rules") == "manifest":
+            cfg["rules"] = ""
+        agent = MemoryAgent(model, env, **cfg, **config.get("agent", {}))
         info = agent.run(task)
         exit_status, result = info.get("exit_status"), info.get("submission")
     except Exception as e:  # noqa: BLE001
@@ -142,12 +165,17 @@ def main():
     if args.instance_ids_file:
         id_text = (id_text + "," + Path(args.instance_ids_file).read_text()) if id_text \
             else Path(args.instance_ids_file).read_text()
+    if REPLAY and not id_text.strip():
+        id_text = ",".join(REPLAY["entries"])
     if id_text.strip():
         want = {s.strip() for s in id_text.replace("\n", ",").split(",") if s.strip()}
         instances = [i for i in instances if i["instance_id"] in want]
         log.info(f"instance-id filter: {len(want)} requested, {len(instances)} matched in dataset")
     else:
         instances = filter_instances(instances, filter_spec=args.filter_spec, slice_spec=args.slice_spec)
+    if REPLAY:  # a replay runs exactly the manifest's instances (an INSTANCE_FILE can only narrow it)
+        instances = [i for i in instances if i["instance_id"] in REPLAY["entries"]]
+        log.info(f"replay: {len(instances)} instances from {os.environ['REPLAY_MANIFEST']}")
 
     if not args.redo_existing and (out / "preds.json").exists():
         done = set(json.loads((out / "preds.json").read_text()).keys())
@@ -161,6 +189,7 @@ def main():
     config.setdefault("agent", {})
     if args.environment_class:
         config.setdefault("environment", {})["environment_class"] = args.environment_class
+    check_flags(bool(REPLAY), FIX_ENV)
     if args.memory_policy == "acm_nudge" and args.harness not in ("v2", "v2.1"):
         ap.error("acm_nudge is a v2 policy; in v1, 'acm' already nudges")
     # v1: ACM addendum on A3 only. v2: context-window line on every arm, plus
@@ -181,6 +210,7 @@ def main():
         "harness": args.harness,
         "marker_all_arms": args.marker_all_arms,
         "mask_window": args.mask_window,
+        "rules": os.environ.get("RULES", ""),
     }
     log.info(f"Running {len(instances)} instances | policy={args.memory_policy} harness={args.harness} "
              f"cap={args.context_cap} summarize_at={args.summarize_at} "
