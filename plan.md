@@ -1226,3 +1226,22 @@ Supersedes batches 1 and 4 above for now.
   2. dumpling: `tmux new -d -s envab 'bash scripts/dumpling_env_ab.sh ...'` (fixed pair, then the
      control pair; about a day). Score, then `scripts/env_incident.py --ab`.
   3. If the gate passes: T1 replay and T2/T3 (Tillicum, or dumpling if time allows).
+
+## Update (Dec 17 2026, after advisor feedback): matching ACM Table 2
+- Agreed: change one setting at a time, and use a stratified random sample of Verified (repo x
+  difficulty) in place of the first 99 ids. Make it nested (100 tasks, extendable to all 500).
+- **Decided:** 128k, ReAct + untrained ACM only, harness v2.1 + env fix, on 100 stratified tasks
+  (`configs/verified_strat_100.txt`, the first 100 of the fixed order in
+  `configs/verified_strat_order500.txt`; 74 tasks are new to us, 26 overlap the old 99). About $11 per seed.
+- Gate: (1) Klone oracle: **passed Dec 17** (job 44309505, broken False, fixed True). (2) `bash scripts/check_sample_env.sh`
+  on Klone: grades the 100 reference patches with our real grader and runs the oracle in fixed mode on all 100
+  tasks, since 9 of the 11 repos are new to us. Then `env_oracle.py --name strat100 --report`. Decide
+  what to do with a failing task before any agent run on it. (3) One-task agent smoke on Tillicum,
+  `env_probe.json` must show testbed. Prefetch the 74 new images before launch.
+- How the sample was drawn: 33 strata (repo x difficulty label), tasks shuffled inside each with seed 20261217,
+  proportional allocation. Every stratum is within one task of its exact 20% share. Six tiny strata (1 to 4 tasks)
+  got none. Fixed before any run on it.
+- Changes vs this week's v2.1 runs: context 64k -> 128k, testbed fix, task sample. Same model, sampling, 8,192
+  output cap, 500 steps, 150 min per task. Still unlike the paper: bash-only tools, output cap (theirs
+  16,384), no token marker for ReAct, unknown step limit.
+- Match on Pass@1, tool calls and peak tokens together, not on Pass@1 alone.

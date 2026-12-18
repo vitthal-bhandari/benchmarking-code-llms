@@ -1276,7 +1276,7 @@ smoke test, and runs T1 to T3. No verdict above except TOOL_UNUSED uses new data
 - Under `--contain`, singularity gives the container an empty home instead of the image's
   `/root`. bash skips a missing BASH_ENV file without any message.
 - The testbed env is in the image (one agent listed `/opt/miniconda3/envs/testbed/`). No run
-  ever printed HOME or `/root`, so the `--contain` step is still a hypothesis.
+  ever printed HOME or `/root`, so this step was a hypothesis until the Klone oracle confirmed it (below).
   `scripts/env_oracle.py` part 0 tests it flag by flag.
 - In time: it started with the first SWE-bench run in July 2026. Git history shows no change to
   the exec flags, because we never set them.
@@ -1325,7 +1325,7 @@ smoke test, and runs T1 to T3. No verdict above except TOOL_UNUSED uses new data
   class. BROKE_EXISTING (171 runs) and WRONG_FIX (142) are where better testing could matter:
   only 20% and 39% of those runs ever ran a test.
 - **External anchor.** A model card reports base Qwen3.5-4B at 44.8% on all 500 Verified tasks
-  with mini-swe-agent. Our 9B A1 is 34.7% on our 99-task subset. The subsets and budgets
+  with mini-swe-agent. Our 9B A1 is 35.0% (34.7 of 99) on our 99-task subset. The subsets and budgets
   differ, so this only hints that our absolute numbers are low. The card is unverified.
 
 **Why we missed it.**
@@ -1378,5 +1378,60 @@ smoke test, and runs T1 to T3. No verdict above except TOOL_UNUSED uses new data
 - Then T2/T3 with A2 added (3 packed jobs). The resolve prediction is deliberately wide, given
   the blinded-run finding above.
 
-**Not done yet.** Cluster confirmation of the root cause, the oracle run, the A/B and T2/T3.
-Nothing above has been verified in a real container.
+**Oracle result (Klone job 44309505, Dec 17 2026): broken False, fixed True. The fix passes.**
+
+| Task | broken shell | fixed, unpatched | fixed, gold patch |
+|---|---|---|---|
+| django-11099 | `No module named 'django'` | 2 failures of 22 tests | 22 pass, resolved |
+| django-11133 | `No module named 'django'` | 1 failure of 65 | 65 pass, resolved |
+| django-11179 | `No module named 'django'` | 1 failure of 42 | 42 OK (1 skipped), resolved |
+| astropy-12907 | `pytest: command not found` | 2 failures of 15 | 15 pass, resolved |
+| astropy-14309 | `pytest: command not found` | 1 failure, 141 pass | 142 pass, resolved |
+
+- In the broken shell no test started, even with the correct patch applied. So an agent with a perfect fix
+  could not have confirmed it there without first repairing the environment.
+- Root cause confirmed flag by flag. The image's `/root/.bashrc` holds the activation line. Under our flags
+  `/root` is empty and Python is conda base. Dropping `--cleanenv` changes nothing. Adding `--no-home` to
+  the same flags brings `/root` and the testbed Python back. So the cause is the home directory that
+  singularity mounts over `/root`. Dropping `--contain` mounts the host user's home instead, so that is
+  not a fix.
+- django-11099 shows 1 of 3 FAIL_TO_PASS tests passing before the patch. `test_help_text` passes
+  either way. The two tests about the bug do fail. This is a quirk of the task's test list.
+- Limits: 5 tasks, 2 repos, Klone only, and the in-file copy of mini-swe-agent's shell (mini-swe-agent
+  was not importable there; the copy was compared with the 2.4.6 source).
+
+**Not done yet.** A real agent run with the fix on Tillicum, the 9 other repos in the new sample, the A/B
+and T2/T3. The oracle shows the shell is right. It says nothing about how much scores will change.
+
+## ACM Table 2 vs our 128k runs: scores are close, behaviour is not (Dec 17 2026)
+
+Source: paper Table 2 (SWE-bench Verified, Qwen3.5-9B, 128k) and our `memory_trace.json` files.
+No v2.1 run exists at 128k; the rows below are harness v1, broken env, 99 tasks.
+
+| | Pass@1 | tool calls per task | mean peak tokens |
+|---|--:|--:|--:|
+| paper ReAct | 0.489 | 74.7 | 59k |
+| ours ReAct (350425, 353105) | 0.485, 0.434 | 167, 187 | 73k, 75k |
+| paper ACM Base | 0.508 | 77.6 | 46k |
+| ours ACM + nudge (350427, 353107) | 0.434, 47/93 | 232, 230 | 76k, 77k |
+
+- Our agent makes over twice as many tool calls. A turn cap alone does not explain it: cutting our
+  ReAct runs at 150 steps gives their 59k peak but 124 calls; cutting at 75 gives their call count
+  but a 38k to 39k peak. Their steps carry more context each, which points at the tool scaffold
+  (`str_replace_editor` views, `submit_patch`) and not only at a limit.
+- In the paper ACM lowers the peak from 59k to 46k. Ours does not lower it, so their untrained model
+  compresses on SWE-bench and ours almost never does. This is the main thing to reproduce.
+- So a matching score is not enough. Match Pass@1, tool calls and peak tokens together.
+- The paper gives no SWE-bench instance count, trial count, step limit or sampling settings.
+- Split sizes: BrowseComp-Plus has 680 train / 150 eval, 4 trials. For SWE-bench it only says training used
+  SWE-Gym, with no size, and gives no evaluation size. ReAct 0.489 cannot come from one run on 500 tasks
+  (244/500 = 0.488, 245/500 = 0.490) or on 400, and no single-run count up to 500 fits all ten SWE scores. That
+  hints at averaging over trials, but weakly: three BrowseComp-Plus scores do not fit its stated 150 x 4 either.
+- On 100 tasks, one seed, Pass@1 is good to about +/-9 points. Tool calls (+/-19) and peak tokens (+/-5k)
+  are far more precise relative to the gaps above, so they are the better test of a match.
+
+Corrections: (1) the v2.1 table values (34.7, 47.3, 33.3, 35.7) are mean tasks solved out of 99, not
+percentages. As rates they are 35.0%, 47.8%, 33.7%, 36.0%. (2) `local-eval-reports/<run>.json` holds
+only the last scoring split, so `env_incident.py --ab` would have misread the A/B scores. It now reads
+the per-task grader reports (checked: reproduces 5/20 and 16/20 for v2.1 seed 1). No published number
+used the bad path.
