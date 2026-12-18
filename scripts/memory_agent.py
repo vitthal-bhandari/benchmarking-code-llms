@@ -29,6 +29,7 @@ the memory panels in scripts/render_trajectory_html.py.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import re
 import time
@@ -393,6 +394,38 @@ STOP_PROMPT_V21 = (
 MASK_PLACEHOLDER = "Old environment output: ({n} lines omitted)"
 
 
+# ── Harness rules and counterfactual replay (Dec 16 2026, docs/preregistration_flaws.md) ──
+# Each rule targets one flaw from scripts/flaw_table.py. Rules are off unless named in
+# `rules`, and act only from step `rule_from` on (the flaw's onset step in a replay).
+#   loop   LOOP: a repeated command+output is not shown again (pointer to the first step);
+#          >=5 repeats in the last 10 steps -> one nudge to edit or submit (at most every 20 steps)
+#   gate   UNTESTED: the first submit_patch with no test run since the last source edit is
+#          refused once, with an instruction to run the existing tests
+#   warn   CUT_OFF: one warning at 80% of the context window to finish and submit
+#   trunc  HUGE_OUTPUT: observations over TRUNC_CHARS keep their head and tail only
+# Replay (`replay={"raw": path to a source raw_messages.json, "step": k}`): re-execute the
+# source run's first k-1 turns in a fresh container (so files and installs match), feed the
+# same k-1 turns as history, then sample the continuation from turn k. Only for source runs
+# without compression (A1 none), whose raw history equals the live one.
+RULE_NAMES = {"loop", "gate", "warn", "trunc"}
+RULE_LOOP_REPEAT = ("[Same command and same output as step {j}. The output is not shown again: "
+                    "you have already seen it.]")
+RULE_LOOP_NUDGE = ("You have repeated earlier commands {n} times in the last 10 steps and learned "
+                   "nothing new. Stop re-reading. Either make your edit now in the file you have "
+                   "already found, or call `submit_patch` if the fix is done.")
+RULE_GATE = ("Not submitted. You have not run any tests since your last edit. Run the existing "
+             "tests for the code you changed (Django: `cd /testbed/tests && python runtests.py "
+             "<app_label>`; pytest projects: `python -m pytest <test file> -x -q`), fix anything "
+             "you broke, then call `submit_patch` again.")
+RULE_WARN = ("You have used 80% of your context window. Finish now: complete your current edit, "
+             "run one quick check, and call `submit_patch`. Do not start new exploration.")
+TRUNC_CHARS, TRUNC_HEAD, TRUNC_TAIL = 10000, 6000, 3000
+_WRITE_RE = re.compile(r"sed -i|>\s*/testbed/|open\([^)]*['\"][wa]['\"]|\.write_text\(|git apply|patch -p|str_replace")
+_TEST_FILE_RE = re.compile(r"(^|/)(tests?|testing)/|test_[^/]*\.py$|_tests?\.py$|conftest\.py$")
+_TEST_RUN_RE = re.compile(r"runtests\.py|pytest|-m unittest|manage\.py test")
+# The testbed-env fix lives in testbed_env.py (activation file + canary).
+
+
 def patch_instance_template_v21(template: str) -> str:
     """Swap swebench.yaml's three-step patch.txt submission for submit_patch."""
     new, n = re.subn(r"## Submission\n.*?(?=</instructions>)", SUBMISSION_SECTION_V21, template, flags=re.S)
@@ -524,9 +557,29 @@ class MemoryAgent(DefaultAgent):
         harness: str = "v1",        # v1 = every run up to Nov 2026; v2 = docs/acm_vs_ours.md
         marker_all_arms: bool = False,  # v2: also show A1/A2 the token marker (ACM's ReAct gets it)
         mask_window: int = 10,      # A4 mask: observations kept verbatim (Complexity Trap: M = 10, unverified)
+        rules: tuple | list | str = (),   # harness rules (RULE_NAMES), v2.1 only
+        replay: dict | None = None,       # {"raw": source raw_messages.json, "step": k}
         **kwargs,
     ):
         super().__init__(model, env, **kwargs)  # memory_* are captured here, not passed to AgentConfig
+        if isinstance(rules, str):
+            rules = [r for r in re.split(r"[,.]", rules) if r]
+        self.rules = set(rules)
+        assert self.rules <= RULE_NAMES, f"unknown rules: {self.rules - RULE_NAMES}"
+        assert not self.rules or harness == "v2.1", "harness rules need harness v2.1"
+        self._replay = replay
+        self._replayed = False
+        self._replay_info: dict = {}
+        # active from the generation of turn k (n_calls is k-1 while it is queried)
+        self.rule_from = int(replay["step"]) - 1 if replay else 0
+        self._seen_h: dict = {}           # md5(cmd + output) -> first step it appeared
+        self._repeat_steps: list[int] = []
+        self._last_nudge = None
+        self._last_write = None           # last step that edited a non-test file in /testbed
+        self._last_test = None            # last step that ran a test command
+        self._gate_used = False
+        self._warned = False
+        self._rule_events = Counter()
         # acm_nudge = ACM + the scaling-mode compress nudge (what v1 called "acm").
         self.is_acm = memory_policy in ("acm", "acm_nudge")
         self.harness = harness
@@ -910,6 +963,8 @@ class MemoryAgent(DefaultAgent):
             self._n_masked += 1
 
     def query(self) -> dict:
+        if self._replay and not self._replayed:
+            self._prefill_replay()
         if self._stop_call is not None and self.n_calls >= self._stop_call:
             self._force_submit()
         if self.v21:
@@ -921,6 +976,8 @@ class MemoryAgent(DefaultAgent):
                 self._submit_diff("step_limit")
             if 0 < cfg.wall_time_limit_seconds <= int(time.time() - self._start_time):
                 self._submit_diff("time_limit")
+        if self.rules:
+            self._rule_inject()
         if self.memory_policy == "mask":  # after the limit checks, before the 95% STOP check
             self._mask_observations()
         if self.memory_policy == "summarize" and self._projected(self.messages) >= self.summarize_at:
@@ -1026,6 +1083,9 @@ class MemoryAgent(DefaultAgent):
             tool = action.get("mem_tool")          # set when it arrived as a real tool call
             args = action.get("mem_args") or {}
             if tool == "submit_patch":
+                if self._gate_blocks():
+                    outputs.append(self._obs(RULE_GATE, 1))
+                    continue
                 self._submit_diff("submit_patch")
             elif not self.is_acm:
                 outputs.append(self._exec_bash(action))
@@ -1053,10 +1113,116 @@ class MemoryAgent(DefaultAgent):
         if not self.v21:
             return self.env.execute(action)
         from minisweagent.exceptions import Submitted
+        if "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT" in (action.get("command") or "") and self._gate_blocks():
+            return self._obs(RULE_GATE, 1)
         try:
-            return self.env.execute(action)
+            out = self.env.execute(action)
         except Submitted:
             self._submit_diff("sentinel")
+        return self._rule_post(action, out)   # without rules: only bookkeeping, output unchanged
+
+    # ── harness rules (RULE_NAMES) and replay ───────────────────────────
+    def _active(self, rule: str) -> bool:
+        return rule in self.rules and self.n_calls >= self.rule_from
+
+    def _track(self, action: dict, out: dict, step: int | None = None) -> dict:
+        """Remember the last source edit and the last test run (for the gate rule)."""
+        step = self.n_calls if step is None else step
+        cmd = action.get("command") or ""
+        if _WRITE_RE.search(cmd) and "/tmp/" not in cmd and not _TEST_FILE_RE.search(cmd.split(">")[-1][:200]):
+            self._last_write = step
+        if _TEST_RUN_RE.search(cmd):
+            self._last_test = step
+        return out
+
+    def _rule_post(self, action: dict, out: dict, step: int | None = None) -> dict:
+        """Apply the per-observation rules (loop dedupe, truncation) to one bash result."""
+        step = self.n_calls if step is None else step
+        self._track(action, out, step)
+        text = str(out.get("output") or "")
+        h = hashlib.md5(((action.get("command") or "") + "\0" + text).encode()).hexdigest()
+        out = dict(out)
+        if h in self._seen_h:
+            self._repeat_steps.append(step)
+            if self._active("loop"):
+                out["output"] = RULE_LOOP_REPEAT.format(j=self._seen_h[h])
+                self._rule_events["loop_dedupe"] += 1
+                return out
+        else:
+            self._seen_h[h] = step
+        if self._active("trunc") and len(text) > TRUNC_CHARS:
+            out["output"] = (text[:TRUNC_HEAD] + f"\n[... {len(text) - TRUNC_HEAD - TRUNC_TAIL} characters "
+                             "omitted by the harness ...]\n" + text[-TRUNC_TAIL:])
+            self._rule_events["trunc"] += 1
+        return out
+
+    def _gate_blocks(self) -> bool:
+        if not self._active("gate") or self._gate_used or self._last_write is None:
+            return False
+        if self._last_test is not None and self._last_test > self._last_write:
+            return False
+        self._gate_used = True
+        self._rule_events["gate"] += 1
+        return True
+
+    def _rule_inject(self) -> None:
+        """Per-turn rules that add a user message before the next generation."""
+        if self._active("warn") and not self._warned and self._projected(self.messages) >= 0.8 * self.context_cap:
+            self.add_messages({"role": "user", "content": RULE_WARN, "extra": {"rule": "warn"}})
+            self._warned = True
+            self._rule_events["warn"] += 1
+        if self._active("loop"):
+            n = sum(1 for s in self._repeat_steps if s > self.n_calls - 10)
+            if n >= 5 and (self._last_nudge is None or self.n_calls - self._last_nudge >= 20):
+                self.add_messages({"role": "user", "content": RULE_LOOP_NUDGE.format(n=n),
+                                   "extra": {"rule": "loop"}})
+                self._last_nudge = self.n_calls
+                self._rule_events["loop_nudge"] += 1
+
+    def _prefill_replay(self) -> None:
+        """Rebuild the source run's state before turn k: re-execute its commands in this
+        fresh container and append its messages verbatim, then continue from turn k."""
+        self._replayed = True
+        src = json.loads(Path(self._replay["raw"]).read_text())["instance_messages"]
+        k = int(self._replay["step"])
+        n_asst, cut = 0, len(src)
+        for i, m in enumerate(src):
+            if m.get("role") == "assistant":
+                n_asst += 1
+                if n_asst == k:
+                    cut = i
+                    break
+        same_task = str(src[1].get("content")) == str(self.messages[1].get("content"))
+        t0, div, n_cmd, pending, step = time.time(), 0, 0, [], 0
+        for m in src[2:cut]:
+            m = copy.deepcopy(m)
+            if m.get("role") == "assistant":
+                step += 1
+                pending = []
+                for a in (m.get("extra") or {}).get("actions") or []:
+                    if a.get("mem_tool"):
+                        continue
+                    try:
+                        got = self.env.execute({"command": a.get("command") or ""})
+                    except Exception as e:  # noqa: BLE001  (a Submitted here would be a bad onset)
+                        got = {"output": f"<replay: {type(e).__name__}>", "returncode": -1}
+                    n_cmd += 1
+                    pending.append((a, got))
+            elif m.get("role") == "tool" and pending:
+                a, got = pending.pop(0)
+                orig = str((m.get("extra") or {}).get("raw_output") or "")
+                if orig.strip()[:2000] != str(got.get("output") or "").strip()[:2000]:
+                    div += 1
+                # state for the rules comes from what the agent saw in the source run
+                self._rule_post(a, {"output": orig}, step)
+            self.add_messages(m)
+        self.n_calls = k - 1
+        self._start_time = time.time()   # the continuation gets the full wall-time budget
+        self._replay_info = {"src": str(self._replay["raw"]), "step": k, "n_prefix_steps": step,
+                             "n_cmds": n_cmd, "n_diverged": div, "same_task": same_task,
+                             "prefill_seconds": round(time.time() - t0, 1)}
+        self.logger.warning(f"[replay] step {k}: {n_cmd} cmds re-run, {div} outputs differ, "
+                            f"same_task={same_task}")
 
     def _obs(self, text: str, returncode: int = 0) -> dict:
         """Synthetic observation matching env.execute's shape. Must carry an
@@ -1269,6 +1435,11 @@ class MemoryAgent(DefaultAgent):
             "mask_window": self.mask_window if self.memory_policy == "mask" else None,
             "n_masked": self._n_masked,
             "summary_parse_fail": self._summary_parse_fail,
+            "rules": sorted(self.rules),
+            "rule_from": self.rule_from,
+            "rule_events": dict(self._rule_events),
+            "n_repeats": len(self._repeat_steps),
+            "replay": self._replay_info or None,
             "n_raw_messages": len(self.raw_messages),
             "saved_at": time.time(),
         }

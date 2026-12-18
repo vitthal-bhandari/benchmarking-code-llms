@@ -1173,3 +1173,56 @@ Supersedes batches 1 and 4 above for now.
   ```
   Smoke first: `PACK=1 HARNESS=v2.1 STEP_LIMIT=500 SEED=1 INSTANCE_IDS=astropy__astropy-12907 bash scripts/launch_arms.sh configs/models/qwen35-9b.env`.
   Per-arm logs: `logs/<jobid>_<arm>.log`.
+
+## Update (Dec 16 2026, morning)
+- v2.1 grid done on Tillicum (12 runs). none/acm scored: 34.7 vs 33.3, no difference;
+  ACM used manage_context in 6/297 tasks (see report.md). summarize/mask scoring on Klone.
+- Next: score summarize/mask, add to the table. Then decide how to make ACM edits happen
+  (nudge vs harness-timed ACM edit) before any causal test.
+- (Dec 16, later) All four arms scored. summarize 47.3 vs ReAct 34.7 (p < 0.001); mask 35.7 and
+  acm 33.3 tie ReAct. Gain comes from breaking repetition loops (see report.md). Candidate next
+  runs: history reset without summary; loop-triggered early summary; summary with forced file
+  locations.
+
+## Update (Dec 16 2026, evening): flaw → fix → test, pre-registered
+- Found a harness bug that affects every run so far: agent commands run on conda base Python
+  3.11, not the task's testbed env (Singularity `--contain` hides `/root/.bashrc`; to confirm).
+  Fix: `TESTBED_ENV=1`. Grading was never affected.
+- Pre-registration: `docs/preregistration_flaws.md` (commit it before launching anything).
+- Harness rules `loop`, `gate`, `warn`, `trunc` and counterfactual replay added to
+  `memory_agent.py` (84 offline checks pass). Packed jobs take rule specs: `none:manifest`,
+  `none:`, `none:loop.gate.warn.trunc`.
+- Order on Tillicum: (1) smoke test of the env (3 singularity commands in the pre-registration);
+  (2) T1 replay, 15 jobs, in the original env; (3) T2 + T3, 3 jobs. Score on Klone.
+  Then `python3 scripts/analyze_replay.py`.
+- In parallel: two coders label `labels/kappa_flaws/` (about 2 to 3 h each).
+- Held-out checks after T1 to T3: Gemma-4-12B v2.1 with the env fix and the best rules, and the
+  50 unseen Django tasks in `configs/heldout_django_50.txt`.
+
+## Update (Dec 17 2026): WRONG_ENV incident
+- Incident report in report.md. The bug reached 90% of 4,821 task runs (all models, clusters,
+  budgets). Testing worked in only 32% to 42% of executed test commands. The resolve effect is
+  uncertain: blinded runs resolve as often as tested ones.
+- Fix rebuilt (`scripts/testbed_env.py`): BASH_ENV activation file + PATH fallback + canary;
+  replay + fix refused. Offline suite 96/96.
+- Order now:
+  1. Klone: `sbatch scripts/env_oracle.slurm`. Expect broken False, fixed True, and the root-cause
+     matrix.
+  2. Tillicum: 20-task A/B (A1 + A2, fix on, seed 1; command in the pre-registration). Score on
+     Klone, then `scripts/flaw_table.py` and `scripts/env_incident.py --ab`.
+  3. If the gate passes: T1 replay (broken env, as written) and T2/T3 with A2 added (3 packed jobs).
+- Commit the pre-registration and amendments before step 2.
+
+## Update (Dec 17 2026, later): the env A/B moves to dumpling
+- Yesterday's v2.1 sweep cost $62 on Tillicum ($370 of $750 used). The A/B would cost about $3
+  there, but dumpling is free, so small A/Bs run on dumpling and Tillicum is kept for big runs.
+- Pre-registration Amendment 3: dumpling runs the fixed pair (A1, A2) and then the same pair in the
+  broken env as a same-hardware control. Everything matches Tillicum except the per-task wall limit
+  (27000 s, not 9000 s, for slower A40s). `dumpling_run.sh` gained `TASK_TIME_LIMIT`.
+- Order now:
+  1. dumpling: `git pull`, then the oracle (`bash scripts/env_oracle.slurm` under plain bash). Expect
+     broken False, fixed True. Then a 1-task agent smoke with `TESTBED_ENV=1` and check
+     `env_probe.json` says testbed.
+  2. dumpling: `tmux new -d -s envab 'bash scripts/dumpling_env_ab.sh ...'` (fixed pair, then the
+     control pair; about a day). Score, then `scripts/env_incident.py --ab`.
+  3. If the gate passes: T1 replay and T2/T3 (Tillicum, or dumpling if time allows).

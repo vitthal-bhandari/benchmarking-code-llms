@@ -10,7 +10,9 @@
 # Knobs (env): GPU (0), PORT (8100+GPU), SEED (from cfg), HARNESS (v2), STEP_LIMIT (1000),
 #   WORKERS (8), INSTANCE_FILE (configs/mem_subset_99.txt), ENV_CLASS (singularity|docker),
 #   DATA_ROOT (/mnt/disk2/$USER), MARKER_ALL_ARMS (0), OUTPUT_DIR (resume an existing dir),
-#   SMOKE_IDS (comma list: smoke on a few instances into runs/smoke_*).
+#   SMOKE_IDS (comma list: smoke on a few instances into runs/smoke_*),
+#   TASK_TIME_LIMIT (s, caps one task's wall time like Tillicum's; v2.1 then submits its diff).
+#   TESTBED_ENV, RULES, REPLAY_MANIFEST are read by run_memory_swebench.py from the env.
 # Run it under tmux (see scripts/dumpling_queue.sh); there is no scheduler to restart it.
 # =============================================================================
 set -euo pipefail
@@ -73,7 +75,7 @@ KV_ARGS=(); [ -n "${KV_CACHE_DTYPE:-}" ] && KV_ARGS=(--kv-cache-dtype "$KV_CACHE
 BATCH_ARGS=(); [ -n "${MAX_NUM_BATCHED_TOKENS:-}" ] && BATCH_ARGS=(--max-num-batched-tokens "$MAX_NUM_BATCHED_TOKENS")
 LIMIT_MM='{"image":0,"video":0,"audio":0}'
 
-echo ">>> [$RUN_ID] GPU $GPU port $PORT | $MODEL_NAME | arm=$ARM harness=$HARNESS seed=$SEED step_limit=$STEP_LIMIT env=$ENV_CLASS"
+echo ">>> [$RUN_ID] GPU $GPU port $PORT | $MODEL_NAME | arm=$ARM harness=$HARNESS seed=$SEED step_limit=$STEP_LIMIT task_time_limit=${TASK_TIME_LIMIT:-none} testbed_env=${TESTBED_ENV:-0} env=$ENV_CLASS"
 (
   source "$SERVE_VENV/bin/activate"
   exec vllm serve "$MODEL_NAME" --host 127.0.0.1 --port "$PORT" --dtype auto --trust-remote-code \
@@ -108,6 +110,7 @@ API_OVERRIDE="configs/api_override_${RUN_ID}.yaml"
     echo "      chat_template_kwargs:"; echo "        enable_thinking: ${ENABLE_THINKING}"
   fi
   printf 'agent:\n  step_limit: %s\n' "$STEP_LIMIT"
+  if [ -n "${TASK_TIME_LIMIT:-}" ]; then printf '  wall_time_limit_seconds: %s\n' "$TASK_TIME_LIMIT"; fi
 } > "$API_OVERRIDE"
 
 (
