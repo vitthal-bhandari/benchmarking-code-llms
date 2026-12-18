@@ -38,6 +38,6 @@ echo ">>> executable: $MSWEA_SINGULARITY_EXECUTABLE ($($MSWEA_SINGULARITY_EXECUT
 for V in "${EVAL_VENV:-}" klone-eval-venv eval-venv; do
   [ -n "$V" ] && [ -f "$V/bin/activate" ] && { source "$V/bin/activate"; echo ">>> venv: $V"; break; }
 done
-python -c "import swebench" || { echo ">>> ERROR: no swebench venv" >&2; exit 1; }
+python -c "import swebench" 2>/dev/null || { echo ">>> ERROR: no swebench venv (Klone: scripts/install_klone_eval_venv.sh; dumpling: bash scripts/dumpling_setup.sh)" >&2; exit 1; }
 
 python scripts/env_oracle.py ${ORACLE_ARGS:-}
