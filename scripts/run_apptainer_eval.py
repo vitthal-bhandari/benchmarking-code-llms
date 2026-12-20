@@ -166,9 +166,14 @@ def pull_image(image: str, sif_path: Path, retries: int = 2) -> tuple[bool, str]
         cmd.append("--disable-cache")
     cmd += ["--force", str(sif_path), f"docker://{image}"]
     for attempt in range(retries + 1):
-        rc, out = run_subprocess(cmd, timeout=1800)
+        t = time.time()
+        rc, out = run_subprocess(cmd, timeout=int(os.environ.get("PULL_TIMEOUT", "7200")))
         if rc == 0 and sif_path.exists():
+            log(f"[built] {sif_path.name} in {(time.time() - t) / 60:.0f} min")
             return True, out
+        sif_path.unlink(missing_ok=True)  # a killed pull must not leave a partial file that looks ready
+        if rc == -1:  # out of time: the next try would be just as slow
+            break
         if attempt < retries:
             time.sleep(5 * (attempt + 1))
     return False, out
@@ -193,8 +198,10 @@ def evaluate_instance(
     # Resume: reuse a cached report from an earlier (possibly preempted) run.
     if report_path.exists() and not args.overwrite:
         cached = json.loads(report_path.read_text())
-        log(f"[skip] {instance_id}: cached ({cached.get('stage')})")
-        return cached
+        # A failed image download says nothing about the patch, so it is retried.
+        if cached.get("reason") != "pull_failed":
+            log(f"[skip] {instance_id}: cached ({cached.get('stage')})")
+            return cached
 
     logs_dir.mkdir(parents=True, exist_ok=True)
     inst_dir.mkdir(parents=True, exist_ok=True)
@@ -415,14 +422,14 @@ def main():
             }
             for fut in concurrent.futures.as_completed(futs):
                 iid = futs[fut]
-                success, _ = fut.result()
+                success, pull_out = fut.result()
                 pass  # keep the .sif: the scorer reuses it and pulls nothing
                 if success:
                     ok += 1
                     log(f"[cached] {iid}")
                 else:
                     fail += 1
-                    log(f"[FAIL]  {iid}: pull failed")
+                    log(f"[FAIL]  {iid}: pull failed: {' '.join(pull_out.split())[-300:]}")
         log(f">>> PREFETCH done: {ok} cached, {fail} failed. Cache: {os.environ.get('APPTAINER_CACHEDIR','?')}")
         return
 
