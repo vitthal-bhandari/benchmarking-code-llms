@@ -1517,3 +1517,23 @@ had the wrong Python environment and covered only astropy and Django, so they ar
 
 The time limit was meant as a safety net, but the slow server makes it bind, and it hits ACM about twice as often. So the pass rates of this
 run would measure server speed as well as the agents, and cannot settle whether we match the paper.
+
+### Prefix caching speed test (Dec 20, Tillicum job 659881)
+
+`scripts/cache_bench.sh` replayed 12 steps of 8 saved 128k conversations (starting at about 40k and 75k tokens) on one
+H200, 8 at a time, with replies capped at 150 tokens. It ran twice without caching (to measure normal run-to-run
+noise) and once with `PREFIX_CACHE=1`.
+
+| | without caching | with caching |
+|---|---|---|
+| seconds per step | 14.3 | **1.5 (9.8x faster)** |
+| share of the prompt reused | 0% | 99% (ReAct and ACM alike) |
+| replies: same first token / same first 20 tokens | 98% / 80% (two runs without) | 98% / 83% (without vs with) |
+| mean change in first-token log-prob | 0.030 | 0.027 |
+
+- **Caching works and does not change the model's behaviour** beyond the noise between two uncached runs.
+- The test's 150-token replies are close to the real ones: the stopped run averaged 157 (ReAct) and 193 (ACM)
+  tokens per reply, so the speedup should carry over. That run took 23 to 28 s per step with 16 conversations at a
+  time, against 14.3 s here with 8, because each extra conversation adds more re-reading.
+- With caching the 150-minute task limit should almost never bind: 500 steps at a few seconds each is under 30
+  minutes. So the rerun's pass rates will measure the agents, not server speed.
