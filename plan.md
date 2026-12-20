@@ -1249,13 +1249,20 @@ Supersedes batches 1 and 4 above for now.
   our checker, 1 a proxy setting (all fixed, not yet re-run on Klone; details in report.md). requests-1766 is left
   out for every arm because its tests need the live site httpbin.org; sphinx-9711, next in the fixed order, replaces it.
   Next: re-run `check_sample_env.sh` (it redoes only unfinished tasks), then gate (3).
-- **Dec 19, gates:** (2) second pass: grader 100/100, agent shell 97/100; the last three are a clock bug, now fixed
-  (report.md), to be re-checked on Klone. (3) Tillicum one-task smoke (job 654899): testbed shell in both arms, both
+- **Dec 19, gates:** (2) second pass: grader 100/100, agent shell 97/100; the last three were a clock bug
+  (report.md). Re-checked on Klone with the fix: 100/100 in both, so gate (2) is passed. (3) Tillicum one-task smoke (job 654899): testbed shell in both arms, both
   submitted. It ran before the clock fix, so check `env_probe.json` (`"utc": "+0000"`) early in the real run.
 - **Dec 19, decided:** first pass of the 128k run (ReAct + untrained ACM, 100 tasks, seed 1) on Tillicum, one night.
   If it looks promising, the fuller run (more seeds) goes to dumpling with `scripts/dumpling_128k.sh`, where one seed
   of both arms takes about 24 to 36 h (a step took 43 s there vs 13 s on an H200, 64k runs). Dumpling differs only in
   the per-task time limit (27000 s, not 9000 s) and in `APPTAINER_IGNORE_FAKEROOT_COMMAND=1`; without that helper
   `apt-get install` may fail, but agents tried it in only 3 of 594 v2.1 ReAct and ACM runs.
+- **Dec 19, launched:** Tillicum job 655675 (128k, ReAct + untrained ACM, seed 1, 100 tasks, code at a8851c52), queued
+  22:35. Runs: `runs/qwen35-9b-128k-v2.1env_{none,acm}_s1_tillicum_655675`. At most $21.60 (24 h limit); expect $9 to 12.
+  Next: check `"utc": "+0000"`, then `commit_run.sh`, score on Klone, compare with ACM Table 2.
+- **Dec 19, dumpling:** the 5-task env check passes there and matches Klone on all 10 results. Before the fuller run:
+  free disk space, the images, and a `SMOKE=1` run of `scripts/dumpling_128k.sh`. State at 22:35: disk1 111 GB free,
+  disk2 61 GB free (we use 57 GB), so 100 images do not fit safely on disk2; GPU 0 idle, GPU 1 held by a vLLM
+  server (22 GB, owner not checked).
 - Tillicum cost, corrected: $62 for the six v2.1 jobs (about 69 GPU-hours) is $0.90 per GPU-hour, not the $0.59
   average noted in November. At 10 to 13 h the 128k job costs about $9 to 12.
