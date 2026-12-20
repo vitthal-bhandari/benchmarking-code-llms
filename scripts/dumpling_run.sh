@@ -9,7 +9,7 @@
 #
 # Knobs (env): GPU (0), PORT (8100+GPU), SEED (from cfg), HARNESS (v2), STEP_LIMIT (1000),
 #   WORKERS (8), INSTANCE_FILE (configs/mem_subset_99.txt), ENV_CLASS (singularity|docker),
-#   DATA_ROOT (/mnt/disk2/$USER), MARKER_ALL_ARMS (0), OUTPUT_DIR (resume an existing dir),
+#   DATA_ROOT (/mnt/disk2/$USER), RUN_TMP (DATA_ROOT/tmp: unpacked containers), SWEBENCH_SIF_DIR, MARKER_ALL_ARMS (0), OUTPUT_DIR (resume an existing dir),
 #   SMOKE_IDS (comma list: smoke on a few instances into runs/smoke_*),
 #   TASK_TIME_LIMIT (s, caps one task's wall time like Tillicum's; v2.1 then submits its diff).
 #   TESTBED_ENV, RULES, REPLAY_MANIFEST are read by run_memory_swebench.py from the env.
@@ -39,7 +39,7 @@ STAMP="$(date +%Y%m%d_%H%M%S)"
 export HF_HOME="$DATA_ROOT/.cache/huggingface" HF_HUB_CACHE="$DATA_ROOT/.cache/huggingface/hub"
 export VLLM_CACHE_ROOT="$DATA_ROOT/.cache/vllm" TORCH_HOME="$DATA_ROOT/.cache/torch"
 export APPTAINER_CACHEDIR="$DATA_ROOT/.cache/apptainer" SINGULARITY_CACHEDIR="$DATA_ROOT/.cache/apptainer"
-export TMPDIR="$DATA_ROOT/tmp" APPTAINER_TMPDIR="$DATA_ROOT/tmp"
+export TMPDIR="${RUN_TMP:-$DATA_ROOT/tmp}" APPTAINER_TMPDIR="${RUN_TMP:-$DATA_ROOT/tmp}"   # sandboxes go here
 mkdir -p "$HF_HUB_CACHE" "$VLLM_CACHE_ROOT" "$TORCH_HOME" "$APPTAINER_CACHEDIR" "$TMPDIR" logs runs
 export CUDA_VISIBLE_DEVICES="$GPU"
 # pip's CUDA toolkit inside the serving venv, for FlashInfer's JIT kernels (no nvcc on the host)
@@ -49,7 +49,13 @@ if [ -n "$CU" ]; then
   export NVCC_PREPEND_FLAGS="${NVCC_PREPEND_FLAGS:-} -DCCCL_DISABLE_CTK_COMPATIBILITY_CHECK"
 fi
 export PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True" VLLM_USE_FLASHINFER_SAMPLER=0
-# mini-swe-agent's singularity env runs this binary (an unprivileged apptainer works)
+# mini-swe-agent's singularity env runs this binary. Prefer the system-wide apptainer (installed Dec 18
+# 2026): dumpling's security settings block a private copy. Its fakeroot helper needs glibc 2.38, newer
+# than the SWE-bench images have, so skip the helper; commands still run as root in the container.
+if [ -z "${MSWEA_SINGULARITY_EXECUTABLE:-}" ] && [ -x /usr/bin/apptainer ]; then
+  export MSWEA_SINGULARITY_EXECUTABLE=/usr/bin/apptainer
+fi
+[ "${MSWEA_SINGULARITY_EXECUTABLE:-}" = /usr/bin/apptainer ] && export APPTAINER_IGNORE_FAKEROOT_COMMAND=1
 command -v apptainer >/dev/null && export MSWEA_SINGULARITY_EXECUTABLE="${MSWEA_SINGULARITY_EXECUTABLE:-$(command -v apptainer)}"
 [ -f .env ] && source <(grep -v '^#' .env | sed 's/ *#.*//')
 export HUGGING_FACE_HUB_TOKEN="${HF_TOKEN:-}"

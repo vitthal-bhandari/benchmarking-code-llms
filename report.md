@@ -1456,3 +1456,17 @@ other 41, by cause (from the logs in `logs/env_oracle_strat100/` and `logs/appta
   tries again instead of giving a verdict.
 - Past scores are not affected: none of the 3,457 saved test logs from earlier scoring runs contains a
   quota or no-space message.
+
+### Second pass: grader 100/100, agent shell 97/100, and a second environment bug (Dec 19 2026)
+
+After the fixes above, all 100 reference patches pass our real grader. In the agent's shell 97 pass. The
+other three (matplotlib-22871, 23314, 25287) fail only on date tests, by exactly 8 h (16 h when converted twice).
+
+- **Cause:** apptainer mounts the host's `/etc/localtime` into the container. In these images that path links to
+  `/usr/share/zoneinfo/Etc/UTC`, so the mount replaces the UTC file and "UTC" becomes Seattle time. Confirmed on
+  Tillicum: `TZ=UTC date +%z` gives -0800 in the agent's shell and +0000 with `--no-mount /etc/localtime`.
+- **Effect:** on matplotlib-22871 the bug's own test fails even with the reference patch, so an agent could never
+  confirm a correct fix. The grader passes all three, so scores are right. Earlier agent runs used the same
+  kind of shell, so date tests there were probably affected too. How much was not measured.
+- **Fix:** `activate_testbed` (the `TESTBED_ENV=1` path) adds `--no-mount /etc/localtime`, and the start-of-task check
+  now also stops a task whose UTC is off. The three tasks still have to be re-checked on Klone.
