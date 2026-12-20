@@ -1282,5 +1282,10 @@ Supersedes batches 1 and 4 above for now.
   3. Then set the task time limit and the cost estimate from the measured speed, and choose Tillicum or dumpling.
   Turn caching on with `PREFIX_CACHE=1` in either launcher (default off). At best 98% of each prompt can be reused.
   If caching fails, job 655675 can be resumed with `RESUME=1`.
+  **Result (job 659881): passed.** 9.8x faster per step (14.3 s to 1.5 s), 99% of each prompt reused, replies as
+  similar as two uncached runs. Dumpling was skipped: GPU 0 was taken by another user's vLLM (dhoon).
+  Next: rerun ReAct + ACM on the 100 tasks on Tillicum with `PREFIX_CACHE=1`, everything else as job 655675, fresh
+  output folders. Estimate (not measured at 16 conversations at a time): about 3 s per step, so 3 to 6 h and about
+  $3 to 6. Ask Slurm for 12 h (cap $10.80). Keep the 150-minute task limit; it should no longer bind.
 - Tillicum cost, corrected: $62 for the six v2.1 jobs (about 69 GPU-hours) is $0.90 per GPU-hour, not the $0.59
   average noted in November. At 10 to 13 h the 128k job costs about $9 to 12.
