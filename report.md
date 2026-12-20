@@ -1469,4 +1469,15 @@ other three (matplotlib-22871, 23314, 25287) fail only on date tests, by exactly
   confirm a correct fix. The grader passes all three, so scores are right. Earlier agent runs used the same
   kind of shell, so date tests there were probably affected too. How much was not measured.
 - **Fix:** `activate_testbed` (the `TESTBED_ENV=1` path) adds `--no-mount /etc/localtime`, and the start-of-task check
-  now also stops a task whose UTC is off. The three tasks still have to be re-checked on Klone.
+  now also stops a task whose UTC is off.
+- **Re-check on Klone with the fix (job 44413045): shell 100/100, grader 100/100.** Every task in the sample can be
+  solved, and the reference patch passes both in the agent's own shell and in our grader. The saved text logs of
+  matplotlib-25287 are still the old failing ones (a `git restore` on Klone put them back over the new ones); its
+  `.json` is the new result: gold resolved, 0 tests broken, UTC +0000.
+
+### The env check also passes on dumpling (Dec 19 2026)
+
+With the advisor's system-wide apptainer and `APPTAINER_IGNORE_FAKEROOT_COMMAND=1`, the 5-task check (3 django,
+2 astropy) gives `broken: False, fixed: True` on dumpling, as expected. All 10 results match Klone's, including the
+number of target tests that pass before the patch. So the agent's shell works there for these tasks. It ran before the
+clock fix, and the GPU side (serving the model at 128k) has not been tested there with this setup.
