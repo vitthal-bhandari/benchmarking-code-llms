@@ -1249,3 +1249,13 @@ Supersedes batches 1 and 4 above for now.
   our checker, 1 a proxy setting (all fixed, not yet re-run on Klone; details in report.md). requests-1766 is left
   out for every arm because its tests need the live site httpbin.org; sphinx-9711, next in the fixed order, replaces it.
   Next: re-run `check_sample_env.sh` (it redoes only unfinished tasks), then gate (3).
+- **Dec 19, gates:** (2) second pass: grader 100/100, agent shell 97/100; the last three are a clock bug, now fixed
+  (report.md), to be re-checked on Klone. (3) Tillicum one-task smoke (job 654899): testbed shell in both arms, both
+  submitted. It ran before the clock fix, so check `env_probe.json` (`"utc": "+0000"`) early in the real run.
+- **Dec 19, decided:** first pass of the 128k run (ReAct + untrained ACM, 100 tasks, seed 1) on Tillicum, one night.
+  If it looks promising, the fuller run (more seeds) goes to dumpling with `scripts/dumpling_128k.sh`, where one seed
+  of both arms takes about 24 to 36 h (a step took 43 s there vs 13 s on an H200, 64k runs). Dumpling differs only in
+  the per-task time limit (27000 s, not 9000 s) and in `APPTAINER_IGNORE_FAKEROOT_COMMAND=1`; without that helper
+  `apt-get install` may fail, but agents tried it in only 3 of 594 v2.1 ReAct and ACM runs.
+- Tillicum cost, corrected: $62 for the six v2.1 jobs (about 69 GPU-hours) is $0.90 per GPU-hour, not the $0.59
+  average noted in November. At 10 to 13 h the 128k job costs about $9 to 12.
