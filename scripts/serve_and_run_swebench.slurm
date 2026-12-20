@@ -187,9 +187,14 @@ EAGER_ARGS=(); [ -n "${ENFORCE_EAGER:-}" ] && EAGER_ARGS=(--enforce-eager)
 # qwen3). Without it the thinking text is parsed as content and tool calls break.
 REASONING_ARGS=(); [ -n "${REASONING_PARSER:-}" ] && REASONING_ARGS=(--reasoning-parser "$REASONING_PARSER")
 
-SERVER_LOG="logs/vllm_serve_inline_${SLURM_JOB_ID:-local}.log"
+# PREFIX_CACHE=1: let the server reuse the part of a conversation it has already read. vLLM 0.21 leaves
+# this off for Qwen3.5 (hybrid attention), so every step re-read the whole conversation. 'align' is the
+# only mode Qwen3.5 supports. The last flag records cached tokens per step in the trajectories.
+CACHE_ARGS=(); [ "${PREFIX_CACHE:-0}" = 1 ] && CACHE_ARGS=(--enable-prefix-caching --mamba-cache-mode align --enable-prompt-tokens-details)
+
+SERVER_LOG="logs/vllm_serve_inline_${SLURM_JOB_ID:-local}${CACHE_BENCH:+_cache${PREFIX_CACHE:-0}}.log"
 echo ">>> [server] Starting $MODEL_NAME on $(hostname):$PORT (job ${SLURM_JOB_ID:-local})"
-echo ">>> [server] venv: $SERVE_VENV  |  max_model_len: ${MAX_MODEL_LEN:-native/model default}  |  moe_backend: ${MOE_BACKEND:-auto}  |  enforce_eager: ${ENFORCE_EAGER:-off (CUDA graphs on)}"
+echo ">>> [server] venv: $SERVE_VENV  |  max_model_len: ${MAX_MODEL_LEN:-native/model default}  |  moe_backend: ${MOE_BACKEND:-auto}  |  enforce_eager: ${ENFORCE_EAGER:-off (CUDA graphs on)}  |  prefix_cache: ${PREFIX_CACHE:-0}"
 
 (
   source "$SERVE_VENV/bin/activate"
@@ -198,7 +203,8 @@ echo ">>> [server] venv: $SERVE_VENV  |  max_model_len: ${MAX_MODEL_LEN:-native/
     --dtype auto --trust-remote-code \
     --enable-auto-tool-choice --tool-call-parser "$TOOL_CALL_PARSER" \
     "${REASONING_ARGS[@]}" \
-    "${EAGER_ARGS[@]}" "${MAX_LEN_ARGS[@]}" "${QUANT_ARGS[@]}" "${BATCH_ARGS[@]}" "${KV_CACHE_ARGS[@]}" "${MM_ARGS[@]}" "${MOE_ARGS[@]}"
+    "${EAGER_ARGS[@]}" "${MAX_LEN_ARGS[@]}" "${QUANT_ARGS[@]}" "${BATCH_ARGS[@]}" "${KV_CACHE_ARGS[@]}" "${MM_ARGS[@]}" "${MOE_ARGS[@]}" \
+    "${CACHE_ARGS[@]}"
 ) > "$SERVER_LOG" 2>&1 &
 VLLM_PID=$!
 
@@ -224,6 +230,13 @@ while ! grep -q "Application startup complete" "$SERVER_LOG" 2>/dev/null; do
   sleep 10; waited=$((waited + 10))
 done
 echo ">>> [server] Ready after ${waited}s."
+
+# CACHE_BENCH=<out.json>: replay saved conversations against this server, then stop (scripts/cache_bench.sh)
+if [ -n "${CACHE_BENCH:-}" ]; then
+  source agent-venv/bin/activate
+  python scripts/cache_bench.py run --url "http://127.0.0.1:${PORT}" --model "$MODEL_NAME" --passes "${BENCH_PASSES:-1}" --out "$CACHE_BENCH"
+  exit
+fi
 
 # Point the agent at this same node — no manual api_override editing needed.
 # api_base is the ONLY thing we inject: it's infra (where the server landed),
