@@ -157,7 +157,8 @@ def trim(text):
 
 def run_eval(env, spec, row, patch, tag, logs, short=False):
     from swebench.harness.grading import get_eval_report
-    script, dropped = strip_env_lines(spec.eval_script)
+    from run_apptainer_eval import without_proxy
+    script, dropped = strip_env_lines(without_proxy(spec.eval_script))
     (env.sandbox_dir / "opt" / "oracle_eval.sh").write_text(script)
     if patch:
         (env.sandbox_dir / "opt" / "gold.patch").write_text(patch)
@@ -260,10 +261,11 @@ def report(a, ids):
              "grader": "missing"}
         if g.exists():
             gr = json.loads(g.read_text())
-            e["grader"] = "error" if gr.get("reason") == "pull_failed" else "pass" if gr.get("resolved") else "fail"
+            e["grader"] = "error" if gr.get("reason") in ("pull_failed", "disk_full") else "pass" if gr.get("resolved") else "fail"
         why = [r["error"]] if e["shell"] == "error" else []
         if e["grader"] == "error":
-            why.append("image download: " + tail(grader / iid / "pull.log"))
+            why.append("disk full while grading" if gr["reason"] == "disk_full" else
+                       "image download: " + tail(grader / iid / "pull.log"))
         if why:
             e["why"] = why
         if e["shell"] in ("fail", "error"):

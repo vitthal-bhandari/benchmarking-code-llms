@@ -64,6 +64,11 @@ export TMPDIR="$SCRATCH/tmp"
 source scripts/pick_build_tmp.sh; _pick_build_tmp "$SCRATCH/tmp"; trap _drop_build_tmp EXIT
 export APPTAINER_TMPDIR="$BUILD_TMP"
 export APPTAINER_EVAL_WORKDIR="$SCRATCH/apptainer_eval/$RUN_ID"
+# On the node's own disk: also the download cache and the layer each test run writes to. With the
+# shared disk full, those writes failed and correct patches were graded as wrong (Dec 19 2026).
+if [ "$BUILD_TMP_LOCAL" = 1 ]; then
+  export APPTAINER_CACHEDIR="$BUILD_TMP/cache" APPTAINER_EVAL_WORKDIR="$BUILD_TMP/work"
+fi
 # Default is per-run, but point every run at ONE shared dir (and KEEP_SIF=1) to
 # fetch the 99 images once instead of once per run — see pull_image's note on the
 # manifest re-fetch counting against the Docker Hub limit.

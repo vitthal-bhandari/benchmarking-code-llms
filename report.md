@@ -1435,3 +1435,24 @@ percentages. As rates they are 35.0%, 47.8%, 33.7%, 36.0%. (2) `local-eval-repor
 only the last scoring split, so `env_incident.py --ab` would have misread the A/B scores. It now reads
 the per-task grader reports (checked: reproduces 5/20 and 16/20 for v2.1 seed 1). No published number
 used the bad path.
+
+## Pre-flight check of the 100-task sample on Klone, first pass (Dec 19 2026)
+
+Each task is checked twice with the reference patch: once by our real grader and once inside the
+agent's fixed shell (`scripts/check_sample_env.sh`). First pass: 59 of 100 tasks passed both. The
+other 41, by cause (from the logs in `logs/env_oracle_strat100/` and `logs/apptainer_eval/gold_strat100/`):
+
+| tasks | cause | fix |
+|---|---|---|
+| 37 | shared `/gscratch/scrubbed` full ("Disk quota exceeded") | images, sandboxes and test layers now go on the compute node's own disk (355 GB free on the node we looked at) |
+| 2 (sphinx-10673, django-16454) | bug in `env_oracle.py`: existing test files were not reset between its two runs when a task also adds new test files | reset them separately; all 100 test patches now apply twice |
+| 1 (requests-6028) | Klone's `http_proxy` variables reach the container, and the tests check that there are none | unset them just before the tests |
+| 1 (requests-1766) | tests call the live site httpbin.org (rate limit, TLS errors) | left out, replaced by the next task in the fixed order, sphinx-9711 (same difficulty label) |
+
+- Of the 37, 35 have the quota message in their own files. The other two (astropy-14508, django-15375)
+  crashed without a message in the same jobs, so the disk is the likely cause, not a proven one.
+- **A full disk can look like a wrong patch.** The grader called the correct patch for django-11276
+  "unresolved" because a locale file could not be written. The grader now reports `disk_full` and
+  tries again instead of giving a verdict.
+- Past scores are not affected: none of the 3,457 saved test logs from earlier scoring runs contains a
+  quota or no-space message.

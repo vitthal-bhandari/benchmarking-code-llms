@@ -57,6 +57,7 @@ import argparse
 import concurrent.futures
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -112,6 +113,27 @@ fi
 
 bash /swebench_eval/eval.sh > /swebench_eval/test_output.log 2>&1
 """
+
+
+# Klone jobs carry http_proxy etc., and apptainer passes them into the container. The official
+# Docker setup has none, and some tests check for exactly that (requests-6028). Unset only for the
+# tests: the `pip install` lines before them may need the proxy to reach the network.
+PROXY_VARS = "http_proxy https_proxy ftp_proxy all_proxy no_proxy HTTP_PROXY HTTPS_PROXY FTP_PROXY ALL_PROXY NO_PROXY"
+START_MARK = ": '>>>>> Start Test Output'"
+
+
+def without_proxy(script: str) -> str:
+    assert script.count(START_MARK) == 1, "eval script has no single start marker"
+    return script.replace(START_MARK, f"unset {PROXY_VARS}\n{START_MARK}")
+
+
+def disk_full(logs_dir: Path) -> bool:
+    """A full disk looks like a wrong patch: files vanish or tests crash (django-11276, Dec 19 2026)."""
+    for name in ("apply.log", "exec.log", "test_output.log"):
+        f = logs_dir / name
+        if f.exists() and re.search(r"Disk quota exceeded|No space left on device", f.read_text(errors="replace"), re.I):
+            return True
+    return False
 
 
 def log(msg: str) -> None:
@@ -199,7 +221,8 @@ def evaluate_instance(
     if report_path.exists() and not args.overwrite:
         cached = json.loads(report_path.read_text())
         # A failed image download says nothing about the patch, so it is retried.
-        if cached.get("reason") != "pull_failed":
+        # Same for a failure while the disk was full.
+        if cached.get("reason") != "pull_failed" and (cached.get("resolved") or not disk_full(logs_dir)):
             log(f"[skip] {instance_id}: cached ({cached.get('stage')})")
             return cached
 
@@ -242,7 +265,7 @@ def evaluate_instance(
 
     # 2. Stage patch + eval script + wrapper for the bind mount
     (inst_dir / "patch.diff").write_text(model_patch)
-    (inst_dir / "eval.sh").write_text(test_spec.eval_script)
+    (inst_dir / "eval.sh").write_text(without_proxy(test_spec.eval_script))
     (inst_dir / "run_wrapper.sh").write_text(WRAPPER_SH)
     test_output_path = inst_dir / "test_output.log"
 
@@ -302,9 +325,12 @@ def evaluate_instance(
         stage = "unresolved"
     else:
         stage = "error"  # applied-but-no-output / apply-failed / timeout
-    detail = f" (see {logs_dir}/exec.log, apply.log, test_output.log)" if stage == "error" else ""
+    reason = ""
+    if not resolved and disk_full(logs_dir):
+        stage, reason = "error", "disk_full"  # not a verdict on the patch; retried on the next run
+    detail = f" {reason} (see {logs_dir}/exec.log, apply.log, test_output.log)" if stage == "error" else ""
     log(f"[done] {instance_id}: {stage}{detail}")
-    return finalize(report_map, stage)
+    return finalize(report_map, stage, reason)
 
 
 def build_summary(entries: dict[str, dict], run_id: str, total_dataset: int) -> dict:
