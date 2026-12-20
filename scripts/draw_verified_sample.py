@@ -20,6 +20,10 @@ from swebench.harness.utils import load_swebench_dataset
 ROOT = Path(__file__).resolve().parent.parent
 SEED, N = 20261217, 100
 
+# Cannot pass in our setup even with the reference patch, so left out for every arm. The next task in
+# the fixed order takes its place.
+EXCLUDED = {"psf__requests-1766": "tests need the live site httpbin.org: rate limit and TLS errors (Dec 19 2026)"}
+
 rows = sorted(load_swebench_dataset("SWE-bench/SWE-bench_Verified", "test"), key=lambda r: r["instance_id"])
 assert len(rows) == 500
 rng = random.Random(SEED)
@@ -33,16 +37,17 @@ for key in sorted(strata):
     pos += [((i + u) / len(ids), rng.random(), iid) for i, iid in enumerate(ids)]
 order = [iid for _, _, iid in sorted(pos)]
 (ROOT / "configs/verified_strat_order500.txt").write_text("\n".join(order) + "\n")
-(ROOT / f"configs/verified_strat_{N}.txt").write_text("\n".join(order[:N]) + "\n")
+sample = [i for i in order if i not in EXCLUDED][:N]
+(ROOT / f"configs/verified_strat_{N}.txt").write_text("\n".join(sample) + "\n")
 
 by = {r["instance_id"]: r for r in rows}
 gold = ROOT / f"configs/gold_strat{N}/preds.json"
 gold.parent.mkdir(exist_ok=True)
 gold.write_text(json.dumps({i: {"instance_id": i, "model_name_or_path": "gold", "model_patch": by[i]["patch"]}
-                            for i in order[:N]}, indent=1))
+                            for i in sample}, indent=1))
 old = set((ROOT / "configs/mem_subset_99.txt").read_text().replace(",", "\n").split())
 for f in ("repo", "difficulty"):
     full = collections.Counter(r[f] for r in rows)
-    s100 = collections.Counter(by[i][f] for i in order[:N])
+    s100 = collections.Counter(by[i][f] for i in sample)
     print(f, {k: f"{s100[k]} (Verified {100 * v / 500:.1f}%)" for k, v in full.most_common()})
-print(f"overlap with mem_subset_99: {len(old & set(order[:N]))} of {N}")
+print(f"overlap with mem_subset_99: {len(old & set(sample))} of {N}")

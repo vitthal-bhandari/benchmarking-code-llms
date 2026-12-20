@@ -31,6 +31,7 @@ export APPTAINER_CACHEDIR="$SCRATCH/.cache/apptainer" SINGULARITY_CACHEDIR="$SCR
 export HF_HOME="${HF_HOME:-$SCRATCH/.cache/huggingface}"
 source scripts/pick_build_tmp.sh; _pick_build_tmp "$SCRATCH/tmp_env_oracle"; trap _drop_build_tmp EXIT
 export TMPDIR="$BUILD_TMP" APPTAINER_TMPDIR="$BUILD_TMP"   # sandboxes are ~1-3 GB each
+if [ "$BUILD_TMP_LOCAL" = 1 ]; then export APPTAINER_CACHEDIR="$BUILD_TMP/cache" SINGULARITY_CACHEDIR="$BUILD_TMP/cache"; fi
 mkdir -p "$APPTAINER_CACHEDIR" "$HF_HOME" "$TMPDIR" logs
 
 # Docker Hub login for images that are not in SWEBENCH_SIF_DIR (as in run_apptainer_eval.slurm)

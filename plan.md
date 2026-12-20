@@ -1245,3 +1245,7 @@ Supersedes batches 1 and 4 above for now.
   output cap, 500 steps, 150 min per task. Still unlike the paper: bash-only tools, output cap (theirs
   16,384), no token marker for ReAct, unknown step limit.
 - Match on Pass@1, tool calls and peak tokens together, not on Pass@1 alone.
+- **Dec 19, gate (2), first pass:** 59 of 100 pass both checks. 37 others hit the full shared disk, 2 hit a bug in
+  our checker, 1 a proxy setting (all fixed, not yet re-run on Klone; details in report.md). requests-1766 is left
+  out for every arm because its tests need the live site httpbin.org; sphinx-9711, next in the fixed order, replaces it.
+  Next: re-run `check_sample_env.sh` (it redoes only unfinished tasks), then gate (3).
