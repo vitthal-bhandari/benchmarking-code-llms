@@ -29,9 +29,8 @@ elif [ -d "/gpfs/scrubbed/$USER" ]; then SCRATCH="/gpfs/scrubbed/$USER"
 else SCRATCH="$PWD/.eval_scratch"; fi
 export APPTAINER_CACHEDIR="$SCRATCH/.cache/apptainer" SINGULARITY_CACHEDIR="$SCRATCH/.cache/apptainer"
 export HF_HOME="${HF_HOME:-$SCRATCH/.cache/huggingface}"
-export TMPDIR="$SCRATCH/tmp_env_oracle/${SLURM_JOB_ID:-$$}"   # sandboxes are ~1-3 GB each
-rm -rf "$TMPDIR"                                  # left over if this job was preempted and requeued
-trap 'rm -rf "$TMPDIR"' EXIT
+source scripts/pick_build_tmp.sh; _pick_build_tmp "$SCRATCH/tmp_env_oracle"; trap _drop_build_tmp EXIT
+export TMPDIR="$BUILD_TMP" APPTAINER_TMPDIR="$BUILD_TMP"   # sandboxes are ~1-3 GB each
 mkdir -p "$APPTAINER_CACHEDIR" "$HF_HOME" "$TMPDIR" logs
 
 # Docker Hub login for images that are not in SWEBENCH_SIF_DIR (as in run_apptainer_eval.slurm)

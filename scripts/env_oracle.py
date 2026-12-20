@@ -134,6 +134,21 @@ def new_files(patch):
     return re.findall(r"^diff --git a/\S+ b/(\S+)\nnew file mode", patch, re.M)
 
 
+def restore_tests_cmd(row):
+    """Undo the previous run's test patch. The eval script's own `git checkout <base> <files>` restores
+    NOTHING when one of the files is new (git rejects the whole list), so the second `git apply` of the
+    test patch fails and a correct fix looks wrong (sphinx-10673, django-16454). So: delete the new
+    files, and check out the existing ones separately."""
+    new = new_files(row["test_patch"])
+    old = [f for f in re.findall(r"^diff --git a/\S+ b/(\S+)", row["test_patch"], re.M) if f not in new]
+    cmd = ["cd /testbed"]
+    if new:
+        cmd.append("rm -f " + " ".join(new))
+    if old:
+        cmd.append(f"git -c safe.directory=/testbed checkout {row['base_commit']} -- " + " ".join(old))
+    return " && ".join(cmd)
+
+
 def trim(text):
     """Keep the test output. Before it the log is thousands of lines of `git show`."""
     i = text.find(">>>>> Start Test Output")
@@ -150,9 +165,9 @@ def run_eval(env, spec, row, patch, tag, logs, short=False):
         if a["returncode"] != 0:
             return {"error": "gold patch did not apply", "out": a["output"][-500:]}
     t = time.time()
-    stale = new_files(row["test_patch"])
-    if stale:
-        env.execute({"command": "cd /testbed && rm -f " + " ".join(stale)})
+    c = env.execute({"command": restore_tests_cmd(row)}, timeout=120)
+    if c["returncode"] != 0:
+        return {"error": "could not restore the test files", "out": c["output"][-500:]}
     r = env.execute({"command": "bash /opt/oracle_eval.sh 2>&1"}, timeout=1800)
     log = logs / f"{row['instance_id']}.{tag}.log"
     log.write_text(r["output"])
@@ -242,7 +257,15 @@ def report(a, ids):
         j, g = logs / f"{iid}.json", grader / iid / "report.json"
         r = json.loads(j.read_text()) if j.exists() else None
         e = {"shell": "missing" if r is None else "error" if "error" in r else "pass" if r["oracle_pass"] else "fail",
-             "grader": "missing" if not g.exists() else "pass" if json.loads(g.read_text()).get("resolved") else "fail"}
+             "grader": "missing"}
+        if g.exists():
+            gr = json.loads(g.read_text())
+            e["grader"] = "error" if gr.get("reason") == "pull_failed" else "pass" if gr.get("resolved") else "fail"
+        why = [r["error"]] if e["shell"] == "error" else []
+        if e["grader"] == "error":
+            why.append("image download: " + tail(grader / iid / "pull.log"))
+        if why:
+            e["why"] = why
         if e["shell"] in ("fail", "error"):
             e["shell_detail"] = r
             e["shell_gold_tail"] = tail(logs / f"{iid}.fixed.gold.log")
@@ -257,6 +280,8 @@ def report(a, ids):
     for iid, e in out.items():
         if (e["shell"], e["grader"]) != ("pass", "pass"):
             print(f"  {iid:36} shell={e['shell']:8} grader={e['grader']}")
+            for w in e.get("why", []):
+                print(f"      {' '.join(w.split())[-220:]}")
     print(f"wrote {dst.relative_to(ROOT)}")
 
 
