@@ -1456,3 +1456,64 @@ other 41, by cause (from the logs in `logs/env_oracle_strat100/` and `logs/appta
   tries again instead of giving a verdict.
 - Past scores are not affected: none of the 3,457 saved test logs from earlier scoring runs contains a
   quota or no-space message.
+
+### Second pass: grader 100/100, agent shell 97/100, and a second environment bug (Dec 19 2026)
+
+After the fixes above, all 100 reference patches pass our real grader. In the agent's shell 97 pass. The
+other three (matplotlib-22871, 23314, 25287) fail only on date tests, by exactly 8 h (16 h when converted twice).
+
+- **Cause:** apptainer mounts the host's `/etc/localtime` into the container. In these images that path links to
+  `/usr/share/zoneinfo/Etc/UTC`, so the mount replaces the UTC file and "UTC" becomes Seattle time. Confirmed on
+  Tillicum: `TZ=UTC date +%z` gives -0800 in the agent's shell and +0000 with `--no-mount /etc/localtime`.
+- **Effect:** on matplotlib-22871 the bug's own test fails even with the reference patch, so an agent could never
+  confirm a correct fix. The grader passes all three, so scores are right. Earlier agent runs used the same
+  kind of shell, so date tests there were probably affected too. How much was not measured.
+- **Fix:** `activate_testbed` (the `TESTBED_ENV=1` path) adds `--no-mount /etc/localtime`, and the start-of-task check
+  now also stops a task whose UTC is off.
+- **Re-check on Klone with the fix (job 44413045): shell 100/100, grader 100/100.** Every task in the sample can be
+  solved, and the reference patch passes both in the agent's own shell and in our grader. The saved text logs of
+  matplotlib-25287 are still the old failing ones (a `git restore` on Klone put them back over the new ones); its
+  `.json` is the new result: gold resolved, 0 tests broken, UTC +0000.
+
+### The env check also passes on dumpling (Dec 19 2026)
+
+With the advisor's system-wide apptainer and `APPTAINER_IGNORE_FAKEROOT_COMMAND=1`, the 5-task check (3 django,
+2 astropy) gives `broken: False, fixed: True` on dumpling, as expected. All 10 results match Klone's, including the
+number of target tests that pass before the patch. So the agent's shell works there for these tasks. It ran before the
+clock fix, and the GPU side (serving the model at 128k) has not been tested there with this setup.
+
+## Why 128k runs are slow, and what a 250-step limit would cost (Dec 20)
+
+Measured with `scripts/analyze_step_time.py` on saved Qwen3.5-9B runs. The 128k rows are the old November runs, which
+had the wrong Python environment and covered only astropy and Django, so they are a guide and not a forecast.
+
+| | 64k ReAct | 64k ACM | 128k ReAct | 128k ACM |
+|---|---|---|---|---|
+| runs | 297 | 297 | 198 | 192 |
+| steps, mean / median | 128 / 108 | 148 / 125 | 177 / 149 | 231 / 164 |
+| average prompt per step | 29k | 29k | 45k | 42k |
+| went past step 250 | 7% | 11% | 19% | 32% |
+| solved, and how many of them after step 250 | 104, 3 | 100, 4 | 91, 4 | 90, 18 |
+| share of steps past 250 | 4% | 8% | 13% | 28% |
+
+- Nearly all the time is the model (11 to 13 s per step). Commands take under 1 s.
+- **Cause, confirmed: the server re-reads the whole conversation at every step.** vLLM 0.21.0 turns prefix caching off by
+  default for hybrid-attention models (`is_prefix_caching_supported` returns False), and our launcher passes no caching
+  flag. Our timings fit this: replies of the same length take about 2 to 3 times as long at 100k+ as below 15k. The
+  live server log confirms it: prefix cache hit rate 0.0%, reading about 33,000 to 35,000 tokens/s but writing only 35 to 47.
+- At 128k a task has more steps and a longer prompt per step, so about twice as many tokens are read per task.
+- A 250-step limit would put up to 2.0 points of ReAct and 9.4 points of ACM at risk (upper bound: the harness still
+  submits the diff at the limit). ACM's paper has no step limit, so a low limit would also hurt the comparison.
+
+**Live 128k run (job 655675) after 11.7 h, 100 of 200 runs done, almost all Django:**
+
+| | ReAct | ACM |
+|---|---|---|
+| tasks done | 52 | 48 |
+| steps, mean / median | 248 / 204 | 218 / 225 |
+| went past step 250 | 20 | 17 |
+| peak tokens (paper) | 96k (59k) | 90k (46k) |
+| **cut off by our 150-minute limit per task** | **8 (15%)** | **14 (29%)** |
+
+The time limit was meant as a safety net, but the slow server makes it bind, and it hits ACM about twice as often. So the pass rates of this
+run would measure server speed as well as the agents, and cannot settle whether we match the paper.

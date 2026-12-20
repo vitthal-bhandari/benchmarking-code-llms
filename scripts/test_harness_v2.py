@@ -405,7 +405,7 @@ class _CleanEnvBash:
     """Mirrors SingularityEnvironment.execute: `bash -c CMD` with only config.env (--cleanenv)."""
 
     def __init__(self, env):
-        self.config = type("C", (), {"env": dict(env)})()
+        self.config = type("C", (), {"env": dict(env), "exec_args": ["--contain"]})()
 
     def execute(self, action, cwd="", timeout=None):
         r = subprocess.run(["bash", "-c", action["command"]], env=dict(self.config.env), text=True,
@@ -453,6 +453,16 @@ def test_testbed_env():
         p = te.canary(env, fixed=True)
         check(p["ok"] and p["py"] == f"{d}/testbed/python",
               f"after the fix every command runs testbed ({p.get('prefix')}, activation sourced={p.get('sourced')})")
+        check(env.config.exec_args == ["--contain", "--no-mount", "/etc/localtime"],
+              "the fix also stops the host's clock file from replacing the container's UTC")
+        (d / "testbed" / "date").write_text("#!/bin/sh\necho -0800\n")
+        (d / "testbed" / "date").chmod(0o755)
+        try:
+            te.canary(env, fixed=True)
+            check(False, "canary should stop a fixed run whose UTC is off")
+        except RuntimeError:
+            check(True, "canary stops a fixed run whose UTC is 8 h off")
+        (d / "testbed" / "date").unlink()
         env.config.env["BASH_ENV"] = str(d / "unreadable.sh")
         p = te.canary(env, fixed=True)
         check(p["ok"] and p["sourced"] == "0", "BASH_ENV skipped -> PATH fallback still gives testbed, and the probe says so")

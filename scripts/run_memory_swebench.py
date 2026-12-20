@@ -97,7 +97,7 @@ def process_instance(instance: dict, output_dir: Path, config: dict, mem_cfg: di
         env_probe = probe(env)
         (inst_dir / "env_probe.json").write_text(json.dumps(env_probe, indent=1))
         if FIX_ENV and not env_probe["ok"]:
-            raise RuntimeError(f"env canary failed: agent shell runs {env_probe.get('prefix')!r} ({env_probe})")
+            raise RuntimeError(f"env canary failed: agent shell runs {env_probe.get('prefix')!r}, utc {env_probe.get('utc')!r} ({env_probe})")
         cfg = dict(mem_cfg)
         if REPLAY:
             e = REPLAY["entries"][iid]

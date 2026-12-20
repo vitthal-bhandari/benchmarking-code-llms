@@ -1249,3 +1249,38 @@ Supersedes batches 1 and 4 above for now.
   our checker, 1 a proxy setting (all fixed, not yet re-run on Klone; details in report.md). requests-1766 is left
   out for every arm because its tests need the live site httpbin.org; sphinx-9711, next in the fixed order, replaces it.
   Next: re-run `check_sample_env.sh` (it redoes only unfinished tasks), then gate (3).
+- **Dec 19, gates:** (2) second pass: grader 100/100, agent shell 97/100; the last three were a clock bug
+  (report.md). Re-checked on Klone with the fix: 100/100 in both, so gate (2) is passed. (3) Tillicum one-task smoke (job 654899): testbed shell in both arms, both
+  submitted. It ran before the clock fix, so check `env_probe.json` (`"utc": "+0000"`) early in the real run.
+- **Dec 19, decided:** first pass of the 128k run (ReAct + untrained ACM, 100 tasks, seed 1) on Tillicum, one night.
+  If it looks promising, the fuller run (more seeds) goes to dumpling with `scripts/dumpling_128k.sh`, where one seed
+  of both arms takes about 24 to 36 h (a step took 43 s there vs 13 s on an H200, 64k runs). Dumpling differs only in
+  the per-task time limit (27000 s, not 9000 s) and in `APPTAINER_IGNORE_FAKEROOT_COMMAND=1`; without that helper
+  `apt-get install` may fail, but agents tried it in only 3 of 594 v2.1 ReAct and ACM runs.
+- **Dec 19, launched:** Tillicum job 655675 (128k, ReAct + untrained ACM, seed 1, 100 tasks, code at a8851c52), queued
+  22:35. Runs: `runs/qwen35-9b-128k-v2.1env_{none,acm}_s1_tillicum_655675`. At most $21.60 (24 h limit); expect $9 to 12.
+  **Dec 20, at 10 h 13 min:** clock check passed (103 of 103 `+0000`). Done: ReAct 46, ACM 41 of 100 each. The estimate
+  above was too low: at this rate the job needs 21 to 25 h in total, about $19 to 21.60, and ACM may miss the 24 h limit
+  by a few tasks. Tasks run in alphabetical order, so the finished ones are almost all Django; a partial run is not
+  the stratified sample. If it times out, finish the missing tasks with `RESUME=1` into the same folders (first
+  check for tasks cut off by the timeout but saved as blank, because resume skips those).
+  The dumpling time estimates came from the same guess, so expect about double: 2 to 3 days on two GPUs, 4 to 6 on one.
+  Next: `commit_run.sh`, score on Klone, compare with ACM Table 2.
+- **Dec 19, dumpling:** the 5-task env check passes there and matches Klone on all 10 results. Before the fuller run:
+  free disk space, the images, and a `SMOKE=1` run of `scripts/dumpling_128k.sh`. State at 22:35: disk1 111 GB free,
+  disk2 61 GB free (we use 57 GB); GPU 0 idle, GPU 1 held by another user's vLLM server (22 GB).
+  Sizes: the 100 images are 134 GB on Docker Hub (about 125 GB as `df` counts; median 1.15, matplotlib 3.1 each).
+  One-GPU option: 8 tasks at a time, arms one after the other, about 2 to 3 days. Disk: 125 GB of images + about
+  40 GB of unpacked tasks (estimate) = 165 GB, which does not fit. In 4 batches of 25 tasks, deleting each batch's
+  images afterwards, about 70 GB, which fits on disk1 (111 GB free).
+- **Dec 20, decided:** stop job 655675 and rerun with prefix caching. 22 of its first 100 finished runs were cut off by
+  the 150-minute task limit (ReAct 8, ACM 14), so they cannot be compared with the paper. Keep the finished runs for
+  the question of why our agent takes about 3 times as many steps as the paper's. Keep the 500-step limit.
+  1. `scripts/cache_bench.sh` on dumpling (GPU 0, free) and Tillicum (at most $0.90). It replays 12 steps of 8 saved
+     conversations without and with caching and compares speed and replies. No task images needed.
+  2. Pass = clearly faster, and replies differ no more than two runs without caching do.
+  3. Then set the task time limit and the cost estimate from the measured speed, and choose Tillicum or dumpling.
+  Turn caching on with `PREFIX_CACHE=1` in either launcher (default off). At best 98% of each prompt can be reused.
+  If caching fails, job 655675 can be resumed with `RESUME=1`.
+- Tillicum cost, corrected: $62 for the six v2.1 jobs (about 69 GPU-hours) is $0.90 per GPU-hour, not the $0.59
+  average noted in November. At 10 to 13 h the 128k job costs about $9 to 12.

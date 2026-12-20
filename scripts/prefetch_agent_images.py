@@ -35,11 +35,13 @@ def pull(iid: str, outdir: Path, retries: int = 4) -> tuple[str, bool, str]:
     sif = sif_for(iid, outdir)
     if sif.exists() and sif.stat().st_size > 0:
         return iid, True, "cached"
-    tool = shutil.which("apptainer") or shutil.which("singularity")
+    tool = os.environ.get("MSWEA_SINGULARITY_EXECUTABLE") or shutil.which("apptainer") or shutil.which("singularity")
     if not tool:
         return iid, False, "neither apptainer nor singularity on PATH"
     for attempt in range(1, retries + 1):
-        p = subprocess.run([tool, "pull", "--force", str(sif), f"docker://{img}"],
+        # NO_PULL_CACHE=1: keep only the .sif, not the downloaded layers (for a nearly full disk)
+        cache = ["--disable-cache"] if os.environ.get("NO_PULL_CACHE") == "1" else []
+        p = subprocess.run([tool, "pull", *cache, "--force", str(sif), f"docker://{img}"],
                            capture_output=True, text=True)
         out = (p.stdout or "") + (p.stderr or "")
         if p.returncode == 0:
