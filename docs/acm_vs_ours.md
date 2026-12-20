@@ -14,6 +14,15 @@ The repo only implements BrowseComp-Plus / DeepSearchQA / BrowseComp. The paper 
 SWE-bench Verified, but none of the SWE-bench code is released. Apart from the tool schemas
 in App. B.2, everything SWE-specific below is our adaptation.
 
+**Re-checked Dec 17 2026** (both branches, `main` and `iclr-anon` @ `d32c456`, full git history, the
+Hugging Face collection, both first authors' public repos). No SWE-bench runner, sandbox, tools,
+prompts, config, instance list, rollouts or checkpoint is public. `iclr-anon` differs from `main`
+only in README and LICENSE. One remnant exists: the `edit_reminder` option (`src/configs/runtime.py`,
+`src/run.py`), defined but used nowhere. Its comment says it was added to recover SWE-bench rollouts in
+which the SFT'd model submitted empty diffs, so a private SWE version existed. The paper (App. B)
+does give the three tool schemas, a 300 s command timeout and "per-instance Modal sandbox".
+Safe wording: "the public ACM repository contains no SWE-bench code (checked Dec 17 2026)".
+
 Status key: **=** faithful · **≈** adapted, same intent · **≠** differs · **+** we add something ACM lacks · **−** ACM has it, we don't.
 
 ## 1. The 95% threshold and how episodes end

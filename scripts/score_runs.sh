@@ -47,7 +47,7 @@ EOF
 
 DEP=""
 if [ "${SKIP_PREFETCH:-0}" != "1" ]; then
-  PJ=$(sbatch --parsable --export=ALL,PREDS="$UNION",RUN_ID=prefetch_shared,PREFETCH=1,KEEP_SIF=1,WORKERS=8 \
+  PJ=$(sbatch --parsable --export=ALL,PREDS="$UNION",RUN_ID=prefetch_shared,PREFETCH=1,KEEP_SIF=1,WORKERS="${PREFETCH_WORKERS:-4}" \
        scripts/run_apptainer_eval.slurm)
   echo ">>> prefetch job $PJ"
   # afterany: a few failed pulls must not cancel every scoring job; a scorer

@@ -61,7 +61,8 @@ echo ">>> scratch: $SCRATCH"
 export APPTAINER_CACHEDIR="$SCRATCH/.cache/apptainer"
 export HF_HOME="${HF_HOME:-$SCRATCH/.cache/huggingface}"
 export TMPDIR="$SCRATCH/tmp"
-export APPTAINER_TMPDIR="$SCRATCH/tmp"
+source scripts/pick_build_tmp.sh; _pick_build_tmp "$SCRATCH/tmp"; trap _drop_build_tmp EXIT
+export APPTAINER_TMPDIR="$BUILD_TMP"
 export APPTAINER_EVAL_WORKDIR="$SCRATCH/apptainer_eval/$RUN_ID"
 # Default is per-run, but point every run at ONE shared dir (and KEEP_SIF=1) to
 # fetch the 99 images once instead of once per run — see pull_image's note on the
