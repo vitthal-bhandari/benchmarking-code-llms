@@ -1383,4 +1383,9 @@ the loops left are exact copies of the whole step and almost never end.
 - **Precision.** 100 tasks and one seed give Pass@1 within about +/-9 points; claims need more seeds or the full 500
   (the stratified order is nested, so the sample can grow).
 - **Minor:** 1 to 2 tasks per run end in `RepeatedFormatError`; check what the model sent.
+- **Dec 21, scores in (report.md, "Loops, part 5"):** Pass@1 ReAct 44% to 51%, ACM 49% to 48% with the reasoning fix;
+  both at the paper's level (48.9 / 50.8), score change within noise. Solved tasks match the paper's peak tokens
+  (60k / 48k vs 59k / 46k). Tomorrow's step 1 is done; continue with the per-step seed (step 2).
+  Klone repo warning: `git gc` reports a bad tree object; likely scrubbed's 21-day deletion of old `.git` files. If it
+  blocks a push, re-clone. Consider keeping the Klone clone outside scrubbed.
 
