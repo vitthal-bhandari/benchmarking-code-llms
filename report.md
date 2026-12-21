@@ -1683,3 +1683,29 @@ the first repeat (one copy of the step in the context) and 10 repeats in. 672 sa
   the tenth it is too late. Caveat: 12 tasks, one arm, and the cut points are ones where the run did loop.
 - This also means every seeded run we have (64k sweep, all 128k v2.1 runs) looped more than an unseeded one would.
 
+### Loops, part 5: scores (Dec 21, Klone, all 400 graded, 0 infrastructure failures)
+
+| | ReAct before (660082) | ReAct with fix (662057) | ACM before | ACM with fix | paper ReAct / ACM |
+|---|---|---|---|---|---|
+| **Pass@1** | 44% | **51%** | 49% | **48%** | 48.9% / 50.8% |
+| solved, tasks without a loop | 20/28 (71%) | 37/58 (64%) | 10/16 (63%) | 40/67 (60%) | |
+| solved, tasks with a loop | 24/72 (33%) | 14/42 (33%) | 39/84 (46%) | 8/33 (24%) | |
+| solved, model called `submit_patch` | 40/62 | 41/64 | 42/80 | 41/73 | |
+| solved, harness saved the diff (context stop or step limit) | 4/37 | 10/35 | 7/19 | 7/25 | |
+| empty patch | 30 | 28 | 15 | 21 | |
+| solved tasks: tool calls / peak tokens, mean | 172 / 72k | 161 / 60k | 221 / 89k | 116 / 48k | 75 / 59k, 78 / 46k (all tasks) |
+
+- **Both arms now score at the paper's level** (51% and 48% against 48.9% and 50.8%). With 100 tasks and one seed the
+  margin is about +/-9 points, so "matches" is the honest claim, not "beats".
+- **The fix's score change is within noise.** ReAct: 17 tasks gained, 10 lost (net +7). ACM: 11 gained, 12 lost.
+  Tasks the fix took out of a loop were solved more often (ReAct 16 to 26 of 43, ACM 28 to 33 of 56).
+- **The behaviour now matches too, for solved tasks:** peak tokens 60k / 48k against the paper's 59k / 46k. Tool calls
+  (161 / 116) are still above the paper's 75 / 78, mostly because of loops.
+- **A loop does not always mean failure.** About a third of looping ReAct tasks are still solved: some loops start
+  after the fix is written, and the harness saves the diff at the limit. This matters for the codebook: a loop is a cost
+  problem in those tasks and a failure in the rest.
+- **Empty patches are a large failure group** (21 to 30 tasks per run): the model submits, or runs out, without changing
+  any source file. Worth its own codebook category.
+- Gold-patch check of the sample passed earlier (100/100, Dec 19). The `gold_strat100.json` summary shows only the last
+  scoring slice, as with every `local-eval-reports` file; the per-task reports are the source of truth.
+
