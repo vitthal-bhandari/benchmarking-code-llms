@@ -1658,3 +1658,28 @@ Same as 660082 (128k, caching on, seed 1, stratified 100) except `PASS_REASONING
   loops, not from compression. With one seed the ACM vs ReAct loop difference (33 vs 42) may be noise.
 - Next: score both runs (Pass@1), and the loop replay test for the fixed seed.
 
+### Loops, part 4: the fixed seed starts loops, and copying keeps them going (Dec 21, Tillicum job 663519)
+
+`scripts/loop_replay.py` took 12 looping ReAct tasks from 662057 and asked the model again at two points: just before
+the first repeat (one copy of the step in the context) and 10 repeats in. 672 samples, 0 errors, 2.5 minutes.
+
+| share of samples that copy the step exactly | first repeat | 10 repeats in |
+|---|---|---|
+| seed 1, as in our runs | 100% | 100% |
+| no seed | **23%** (per task 0 to 63%) | **100%** |
+| no seed, presence_penalty 1.5 | 12% | 98% |
+
+- **Finding 4: the fixed seed is what starts most loops.** With `seed: 1` on every request, vLLM uses the same random
+  numbers at every step. When the next step's context looks like the last one, those numbers pick the same tokens, so
+  the first repeat is certain (100%). With fresh random numbers the model repeats only 23% of the time there.
+- **Finding 5: after a few copies, the model copies itself no matter what.** Ten repeats in, fresh samples copy 100% of
+  the time. Each copy makes the next one more likely, as known for repetition in plain text generation. So a loop
+  that survives its first few steps is permanent, with or without the seed.
+- **Presence penalty is not a cure.** It halves the first-repeat rate (12%) but does nothing deep in a loop (98%).
+  It only counts tokens the model has written in the current reply, not the copies in its history.
+- **What follows:** (1) stop sending one fixed seed. A seed that changes every step keeps runs reproducible and gives
+  fresh random numbers; expect far fewer loops, but not zero, since 23% of first repeats still copy and later copies
+  lock in. (2) Whatever is left needs the harness to step in early, at the first or second exact repeat, because by
+  the tenth it is too late. Caveat: 12 tasks, one arm, and the cut points are ones where the run did loop.
+- This also means every seeded run we have (64k sweep, all 128k v2.1 runs) looped more than an unseeded one would.
+
