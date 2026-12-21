@@ -1630,3 +1630,31 @@ final loop numbers will probably be somewhat worse.
   at temperature 0.6 and why a loop never breaks. This is a hypothesis. It applies to every seeded run we have
   (64k sweep and all 128k runs). Test: `scripts/loop_replay.py` resamples the first repeat and the 10th repeat of
   12 loops with seed 1, with no seed, and with no seed plus presence_penalty 1.5.
+
+### Loops, part 3: the full 100 tasks (Dec 21, job 662057 finished)
+
+Same as 660082 (128k, caching on, seed 1, stratified 100) except `PASS_REASONING=1`. Not yet scored.
+
+| | ReAct before (660082) | ReAct with fix (662057) | ACM before | ACM with fix | paper ReAct / ACM |
+|---|---|---|---|---|---|
+| tasks with a loop (5+ identical commands in a row) | 72 | **42** | 84 | **33** | |
+| share of commands inside loops | 61% | 61% | 54% | 58% | |
+| tool calls per task, mean (median) | 243 (194) | 192 (130) | 259 (238) | 166 (78) | 74.7 / 77.6 |
+| same, tasks without a loop | 107 (108), n=28 | **97 (58)**, n=58 | 136 (109), n=16 | **82 (58)**, n=67 | |
+| peak tokens, mean | 90k | 75k | 98k | 65k | 59k / 46k |
+| same, tasks without a loop | 66k | **55k** | 75k | **49k** | |
+| first source edit, median step | 42 | 16 | 77 | 16 | |
+| how runs ended: model's submit_patch / context stop / step limit | 62 / 20 / 17 | 64 / 19 / 16 | 80 / 11 / 8 | 73 / 11 / 14 | |
+| minutes per task | 18.9 | 14.4 | 24.2 | 14.2 | |
+
+- **The fix about halves the looping tasks** (72 to 42 for ReAct, 84 to 33 for ACM) and the model starts editing
+  much earlier (step 16 instead of 42 to 77).
+- **Tasks that don't loop now look like the paper.** Tool calls: mean 97 / 82, median 58 for both arms, against the
+  paper's 74.7 / 77.6. Peak tokens: 55k / 49k against 59k / 46k. The remaining gap in the averages is almost all loops.
+- **The loops that remain are as bad as before:** 99.9% of repeats are exact copies of the whole step, the first repeat
+  is already exact in 62 of 76 loops, and 67 of the 69 loops that reach 50 repeats last until the task ends. A looping
+  task now averages about 330 calls and runs until the context stop or the step limit.
+- **ACM still almost never compresses** (2 of 100 tasks used its context tool). Its lower peak here comes from fewer
+  loops, not from compression. With one seed the ACM vs ReAct loop difference (33 vs 42) may be noise.
+- Next: score both runs (Pass@1), and the loop replay test for the fixed seed.
+
