@@ -1329,4 +1329,8 @@ the loops left are exact copies of the whole step and almost never end.
   this exact command N times; the output did not change"); context (collapse repeated steps into one).
 - **Measures for every test:** share of tasks with a loop, share of commands in loops, steps per task, Pass@1.
 - **Order:** let 662057 finish and push; run the replay; decide the next 100-task run from its result.
+- **Dec 21, 662057 finished (report.md, "Loops, part 3"):** looping tasks 72 to 42 (ReAct) and 84 to 33 (ACM). Tasks
+  without a loop match the paper's calls and peak tokens closely; loops are now the whole gap. Next, in parallel:
+  (a) score 660082 and 662057 on Klone, (b) `sbatch scripts/loop_replay.sh` on Tillicum. If the seed is the lock,
+  the next 100-task run changes only the seed (per step); if not, test a harness-side repeat warning.
 
