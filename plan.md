@@ -1287,5 +1287,21 @@ Supersedes batches 1 and 4 above for now.
   Next: rerun ReAct + ACM on the 100 tasks on Tillicum with `PREFIX_CACHE=1`, everything else as job 655675, fresh
   output folders. Estimate (not measured at 16 conversations at a time): about 3 s per step, so 3 to 6 h and about
   $3 to 6. Ask Slurm for 12 h (cap $10.80). Keep the 150-minute task limit; it should no longer bind.
+- **Dec 20, step analysis (report.md, "Why our agent takes about 3x"):** 55% of 128k steps and 35% of 64k steps are
+  loops of the same command. Without loops the 64k agent takes about 90 steps, close to the paper's 75. Likely cause:
+  the model's past reasoning is dropped (sent as `reasoning_content`, vLLM 0.21 reads only `reasoning`), so it stops
+  thinking and repeats itself. Proposed, needs the user's OK:
+  1. Let job 660082 (caching rerun) finish. It is the baseline: caching on, reasoning still dropped.
+  2. Fix: send each past turn's reasoning as `reasoning` too (one change). Check on 2 tasks that the prompt now
+     grows by the reasoning, and that the KV cache still hits.
+  3. Rerun ReAct + ACM on the same 100 tasks with the fix. Compare loop share, steps, peak tokens, pass rate.
+  The paper's tools (Part A Run B) wait until this is settled, since loops explain most of the step gap.
+- **Dec 20, fix built:** `PASS_REASONING=1` (default off) copies each past turn's `reasoning_content` into `reasoning`
+  in what we send and in our token count (`scripts/memory_agent.py`, `_with_reasoning`); the trace records
+  `pass_reasoning`. Job 660082 finished, 100/100 per arm (baseline: caching on, reasoning dropped).
+  Check, in order: (a) `scripts/check_reasoning_passthrough.py` on a Tillicum login node, free: does `reasoning`
+  survive litellm? (b) 2 tasks that looped 400+ times (django-10973, django-12419; `configs/reasoning_check_2.txt`),
+  both arms, at most $1.80. Pass = `analyze_step_kinds.py` says reasoning sent back "yes", cache hit rate stays high,
+  and far fewer steps. (c) Then the 100-task rerun with the fix.
 - Tillicum cost, corrected: $62 for the six v2.1 jobs (about 69 GPU-hours) is $0.90 per GPU-hour, not the $0.59
   average noted in November. At 10 to 13 h the 128k job costs about $9 to 12.
