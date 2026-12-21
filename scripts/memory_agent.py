@@ -31,6 +31,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import re
 import time
 from collections import Counter
@@ -41,6 +42,26 @@ import requests
 
 from minisweagent.agents.default import DefaultAgent
 from minisweagent.models.utils.actions_toolcall import BASH_TOOL
+
+# PASS_REASONING=1: show the model its own earlier reasoning again. Qwen3.5's chat template keeps the
+# reasoning of every assistant turn after the task message, but it reads it from the field `reasoning`,
+# and vLLM 0.21 copies only that field (chat_utils: message.get("reasoning")). litellm hands back
+# `reasoning_content`, so without this every past turn reached the model as an empty <think></think>,
+# and it gradually stopped thinking and looped (report.md, Dec 20). Default off keeps old runs reproducible.
+PASS_REASONING = os.environ.get("PASS_REASONING", "0") == "1"
+
+
+def _with_reasoning(messages: list[dict]) -> list[dict]:
+    """Copy each assistant turn's `reasoning_content` into `reasoning` (outgoing copy only)."""
+    if not PASS_REASONING:
+        return messages
+    out = []
+    for m in messages:
+        rc = m.get("reasoning_content") if m.get("role") == "assistant" else None
+        if isinstance(rc, str) and rc.strip() and not m.get("reasoning"):
+            m = {**m, "reasoning": rc}
+        out.append(m)
+    return out
 
 # ── Summarizer prompt (SWE-bench adaptation of ACM's _SUMMARY_INSTRUCTION_NOQUERY) ──
 SUMMARIZER_SYSTEM = (
@@ -508,7 +529,7 @@ def _install_memory_tools(model, mem_tools=None):
         def _query(self, messages, **kwargs):
             return litellm.completion(
                 model=self.config.model_name,
-                messages=messages,
+                messages=_with_reasoning(messages),
                 tools=tools,
                 **(self.config.model_kwargs | kwargs),
             )
@@ -592,7 +613,7 @@ class MemoryAgent(DefaultAgent):
         # extra tools beyond bash, in the order the model sees them
         self._extra_tools = ((list(self._mem_tools) if self.is_acm else [])
                              + ([SUBMIT_PATCH_TOOL] if self.v21 else []))
-        if self._extra_tools:
+        if self._extra_tools or PASS_REASONING:  # the wrapper's _query is where reasoning is passed back
             _install_memory_tools(model, self._extra_tools)
         self.mask_window = mask_window
         self._n_masked = 0        # A4: observations replaced by the placeholder
@@ -676,7 +697,7 @@ class MemoryAgent(DefaultAgent):
         # only {role, content} strips every assistant turn's tool_call and omits
         # the tools, undercounting vLLM by ~5k — which silently defeats the
         # thresholds (compression never fires before vLLM rejects the prompt).
-        api_msgs = [{k: v for k, v in m.items() if k != "extra"} for m in messages]
+        api_msgs = _with_reasoning([{k: v for k, v in m.items() if k != "extra"} for m in messages])
         tok = self._get_tokenizer()
         if tok is not None:
             try:
@@ -1388,6 +1409,7 @@ class MemoryAgent(DefaultAgent):
             "context_cap": self.context_cap,
             "summarize_at": self.summarize_at,
             "keep_last_k": self.keep_last_k,
+            "pass_reasoning": PASS_REASONING,
             "n_edits": len(edits),
             "n_retrievals": self.n_retrievals,
             "peak_ctx_tokens": max(ctx),

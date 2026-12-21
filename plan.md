@@ -1282,5 +1282,55 @@ Supersedes batches 1 and 4 above for now.
   3. Then set the task time limit and the cost estimate from the measured speed, and choose Tillicum or dumpling.
   Turn caching on with `PREFIX_CACHE=1` in either launcher (default off). At best 98% of each prompt can be reused.
   If caching fails, job 655675 can be resumed with `RESUME=1`.
+  **Result (job 659881): passed.** 9.8x faster per step (14.3 s to 1.5 s), 99% of each prompt reused, replies as
+  similar as two uncached runs. Dumpling was skipped: GPU 0 was taken by another user's vLLM (dhoon).
+  Next: rerun ReAct + ACM on the 100 tasks on Tillicum with `PREFIX_CACHE=1`, everything else as job 655675, fresh
+  output folders. Estimate (not measured at 16 conversations at a time): about 3 s per step, so 3 to 6 h and about
+  $3 to 6. Ask Slurm for 12 h (cap $10.80). Keep the 150-minute task limit; it should no longer bind.
+- **Dec 20, step analysis (report.md, "Why our agent takes about 3x"):** 55% of 128k steps and 35% of 64k steps are
+  loops of the same command. Without loops the 64k agent takes about 90 steps, close to the paper's 75. Likely cause:
+  the model's past reasoning is dropped (sent as `reasoning_content`, vLLM 0.21 reads only `reasoning`), so it stops
+  thinking and repeats itself. Proposed, needs the user's OK:
+  1. Let job 660082 (caching rerun) finish. It is the baseline: caching on, reasoning still dropped.
+  2. Fix: send each past turn's reasoning as `reasoning` too (one change). Check on 2 tasks that the prompt now
+     grows by the reasoning, and that the KV cache still hits.
+  3. Rerun ReAct + ACM on the same 100 tasks with the fix. Compare loop share, steps, peak tokens, pass rate.
+  The paper's tools (Part A Run B) wait until this is settled, since loops explain most of the step gap.
+- **Dec 20, fix built:** `PASS_REASONING=1` (default off) copies each past turn's `reasoning_content` into `reasoning`
+  in what we send and in our token count (`scripts/memory_agent.py`, `_with_reasoning`); the trace records
+  `pass_reasoning`. Job 660082 finished, 100/100 per arm (baseline: caching on, reasoning dropped).
+  Check, in order: (a) `scripts/check_reasoning_passthrough.py` on a Tillicum login node, free: does `reasoning`
+  survive litellm? (b) 2 tasks that looped 400+ times (django-10973, django-12419; `configs/reasoning_check_2.txt`),
+  both arms, at most $1.80. Pass = `analyze_step_kinds.py` says reasoning sent back "yes", cache hit rate stays high,
+  and far fewer steps. (c) Then the 100-task rerun with the fix.
+- **Dec 20, fix checked (job 662023, $0.04):** (a) passed, reasoning survives litellm. (b) passed: the 2 looping tasks
+  took 21 to 51 steps instead of 149 to 500, with no loops, no empty reasoning, model-submitted patches, and cache hits
+  at 93%. Caveat: 2 easy tasks, unscored. Next: (c) the 100-task rerun, both arms, with `PASS_REASONING=1`; score it
+  and 660082 on Klone; then compare steps, peak tokens and Pass@1 with the paper (74.7/77.6 calls, 59k/46k, 0.489/0.508).
+  Every earlier v2.1 number (64k sweep, 655675, 660082) has the bug and should be treated as the "reasoning dropped" variant.
 - Tillicum cost, corrected: $62 for the six v2.1 jobs (about 69 GPU-hours) is $0.90 per GPU-hour, not the $0.59
   average noted in November. At 10 to 13 h the 128k job costs about $9 to 12.
+
+## Update (Dec 20 2026, evening): loops as an early contribution
+User's call: make "why coding agents loop, and how to stop it" one of the project's first contributions. Dig into
+the cause first, then cures. What we know (report.md, "Loops, part 2"): passing reasoning back halves looping tasks;
+the loops left are exact copies of the whole step and almost never end.
+- **Hypotheses, each with a cheap test:**
+  1. Dropped reasoning (tested: explains about half of looping tasks).
+  2. Fixed per-request seed makes copies exact and permanent. Test: `sbatch scripts/loop_replay.sh` (at most $0.90).
+     If fresh samples rarely copy, the seed is the main lock. Then rerun 100 tasks with a per-step seed (still
+     reproducible) and nothing else changed.
+  3. The model copies its own recent steps whatever the seed (self-reinforcing repetition, as in text generation;
+     check Xu et al. 2022, "Learning to Break the Loop"). Same replay: if fresh samples still copy, this is it.
+  4. Uninformative feedback: identical output gives the model nothing new (e.g. a grep that finds nothing).
+     Check which command kinds and outputs start loops.
+  5. Sampling: no presence or repetition penalty. The replay's `noseed_pp` condition gives a first read.
+- **Cures, cheapest first:** sampling (per-step seed, penalty); harness (detect an exact repeat and say so: "you ran
+  this exact command N times; the output did not change"); context (collapse repeated steps into one).
+- **Measures for every test:** share of tasks with a loop, share of commands in loops, steps per task, Pass@1.
+- **Order:** let 662057 finish and push; run the replay; decide the next 100-task run from its result.
+- **Dec 21, 662057 finished (report.md, "Loops, part 3"):** looping tasks 72 to 42 (ReAct) and 84 to 33 (ACM). Tasks
+  without a loop match the paper's calls and peak tokens closely; loops are now the whole gap. Next, in parallel:
+  (a) score 660082 and 662057 on Klone, (b) `sbatch scripts/loop_replay.sh` on Tillicum. If the seed is the lock,
+  the next 100-task run changes only the seed (per step); if not, test a harness-side repeat warning.
+

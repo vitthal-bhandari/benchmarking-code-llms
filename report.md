@@ -1517,3 +1517,144 @@ had the wrong Python environment and covered only astropy and Django, so they ar
 
 The time limit was meant as a safety net, but the slow server makes it bind, and it hits ACM about twice as often. So the pass rates of this
 run would measure server speed as well as the agents, and cannot settle whether we match the paper.
+
+### Prefix caching speed test (Dec 20, Tillicum job 659881)
+
+`scripts/cache_bench.sh` replayed 12 steps of 8 saved 128k conversations (starting at about 40k and 75k tokens) on one
+H200, 8 at a time, with replies capped at 150 tokens. It ran twice without caching (to measure normal run-to-run
+noise) and once with `PREFIX_CACHE=1`.
+
+| | without caching | with caching |
+|---|---|---|
+| seconds per step | 14.3 | **1.5 (9.8x faster)** |
+| share of the prompt reused | 0% | 99% (ReAct and ACM alike) |
+| replies: same first token / same first 20 tokens | 98% / 80% (two runs without) | 98% / 83% (without vs with) |
+| mean change in first-token log-prob | 0.030 | 0.027 |
+
+- **Caching works and does not change the model's behaviour** beyond the noise between two uncached runs.
+- The test's 150-token replies are close to the real ones: the stopped run averaged 157 (ReAct) and 193 (ACM)
+  tokens per reply, so the speedup should carry over. That run took 23 to 28 s per step with 16 conversations at a
+  time, against 14.3 s here with 8, because each extra conversation adds more re-reading.
+- With caching the 150-minute task limit should almost never bind: 500 steps at a few seconds each is under 30
+  minutes. So the rerun's pass rates will measure the agents, not server speed.
+
+## Why our agent takes about 3x the paper's steps: it loops, because its own reasoning never reaches it again (Dec 20)
+
+Measured with `scripts/analyze_step_kinds.py` on the 103 finished runs of the stopped 128k job 655675 and on the
+594 64k v2.1 ReAct and ACM runs (3 seeds). A "loop" is 5 or more identical commands in a row.
+
+| | 128k (job 655675) | 64k v2.1 | paper |
+|---|---|---|---|
+| steps per task, mean | 231 | 137 | 75 to 78 |
+| share of steps inside loops | **55%** | **35%** | - |
+| tasks with at least one loop | 89 of 103 | 378 of 594 | - |
+| steps per task, loops left out | about 104 | **90** (median 86) | 75 to 78 |
+
+- **Most of the gap is loops, not missing tools.** The model repeats the exact same command, often hundreds of
+  times: `date` 439 times in django-10973, one `sed -n '635,650p'` 455 times in django-12419. Every repeat got
+  the same output. Without the loops our 64k agent is close to the paper's step count, so the paper's extra
+  editor and submit tools can explain at most a small part.
+- **Loops cost solved tasks** (64k, ReAct and ACM, 3 seeds): 43% solved with no loop, 32% with short loops,
+  23% with a loop of 50 or more.
+- **Inside loops the model writes no reasoning at all** (median 0 characters per step). Over a run its reasoning
+  fades: empty on 21% of steps 0 to 24, 44% at 50 to 74, 80% at 125 to 149, over 90% after step 150 (128k ReAct;
+  the 64k runs look the same).
+- **Likely cause, a harness bug: the model's earlier reasoning is dropped from the conversation.**
+  1. Qwen3.5's chat template is built to keep the reasoning of every assistant turn after the task message,
+     that is all our agent steps (`loop.index0 > ns.last_query_index`). Without it each past turn is shown as an
+     empty `<think></think>` block followed by a bare tool call.
+  2. Our messages carry the reasoning as `reasoning_content`. vLLM 0.21 reads only `reasoning`
+     (`vllm/entrypoints/chat_utils.py`, `reasoning = message.get("reasoning")`), so it never reaches the template.
+  3. The prompt sizes confirm it: on 451 steps with real reasoning (median about 186 tokens), the next prompt
+     grew by the visible text and command output only (median difference -6 tokens).
+  So after a few dozen steps the model sees a long history of its own turns with empty thinking, copies that
+  pattern, stops thinking, and repeats its last command.
+- This is a likely cause, not yet a proven one. The test: pass the reasoning back as `reasoning` and change nothing
+  else, then compare loop share, steps, peak tokens and pass rate. Expect more tokens per step (about +190),
+  far fewer steps, and peak tokens closer to the paper's 59k / 46k.
+- All our v2.1 results so far (64k sweep, job 655675, and the running caching rerun 660082) have this bug.
+
+### The fix on 2 tasks: no loops, 5 to 15 times fewer steps (Dec 20, Tillicum job 662023)
+
+Same settings as the caching rerun 660082 (128k, caching on, seed 1), with only `PASS_REASONING=1` added. The two
+tasks are the ones that looped worst before. The whole job took 2 min 48 s including the 70 s server start, about $0.04.
+
+| task, arm | steps before (660082) | longest identical run before | steps with fix (662023) | longest run with fix |
+|---|---|---|---|---|
+| django-10973, ReAct | 298 | 236 | **27** | 1 |
+| django-10973, ACM | 453 | 334 | **21** | 1 |
+| django-12419, ReAct | 500 (limit) | 426 | **51** | 1 |
+| django-12419, ACM | 149 | 49 | **34** | 1 |
+
+- **The reasoning now reaches the model.** The free check showed `reasoning` survives litellm, and the step
+  analysis confirms it: the next prompt now grows by about the reasoning's size (median 183 tokens beyond the visible
+  text, against reasoning of median 241). Before, it grew by 0.
+- **The model keeps thinking.** No step had empty reasoning (before: 4 to 30% of steps 0 to 49, 96 to 100% after
+  step 100).
+- **No loops at all**, and all 4 runs ended with the model calling `submit_patch` itself, with a real patch.
+- Prompts stay small: peak 14.4k tokens for 10973 ReAct. Prefix caching still hit 93%.
+- **Limits of this check.** It's 2 tasks and one seed, and both are easy tasks: across all our past scored runs
+  they were solved 33 of 56 and 43 of 52 times. The patches are not scored yet. ReAct's 12419 patch also edits
+  `django/core/checks/security/base.py`, which may or may not break tests. So this shows the loops are gone, not
+  that more tasks get solved. The 100-task rerun answers that.
+- ~~This confirms the cause found above~~ Too strong: the 100-task run (below) shows dropped reasoning is only part
+  of the cause.
+
+## Loops, part 2: the fix halves looping tasks, and the loops left are exact copies (Dec 20, job 662057, partial)
+
+Job 662057 is the 100-task run with `PASS_REASONING=1` (otherwise identical to 660082). These numbers use the
+69 (ReAct) and 70 (ACM) tasks finished at about 2 h 15 min. The unfinished tasks are likely the longest, so the
+final loop numbers will probably be somewhat worse.
+
+| | baseline ReAct (660082) | fix ReAct | baseline ACM | fix ACM |
+|---|---|---|---|---|
+| reasoning sent back | no | yes | no | yes |
+| empty reasoning after step 100 | 92% | 0% | 74% | 0% |
+| tasks with a loop (5+ identical commands in a row) | 72% | **38%** (26/69) | 84% | **36%** (25/69) |
+| share of commands inside loops | 61% | 60% | 54% | 65% |
+| longest loop | 472 | 481 | 341 | 491 |
+| steps per task, mean | 243 | 196 | 256 | 176 |
+
+- **Finding 1: passing the reasoning back halves the share of tasks that loop** (72 to 84% down to 36 to 38%).
+  It is a real effect on its own and worth keeping as a result.
+- **Finding 2: the loops that remain are exact copies.** In 99.9 to 100% of repeats the whole step (reasoning, text
+  and command) is byte-identical to the step before, and so is the command output. The model is still "thinking",
+  but it writes the same thinking again, word for word, hundreds of times (`scripts/analyze_loop_copies.py`; examples:
+  astropy-13236 copies a 500-character plan 361 times; django-11066 re-runs a grep with empty output 480 times).
+- **Finding 3: a loop is an absorbing state.** The first repeat is already an exact copy in 48 of 53 loops. Of the
+  49 loops that reach 50 repeats, 47 last until the task ends (step limit or time limit). Loops start at a median
+  of step 34. So almost every loop costs the rest of the task.
+- **New suspect: the fixed sampling seed.** Every request carries `seed: 1` (`serve_and_run_swebench.slurm`, added
+  for reproducibility). vLLM then samples every step from the same stream of random numbers. Once two steps see
+  nearly the same context, the same random numbers pick the same tokens again, which would explain exact copies
+  at temperature 0.6 and why a loop never breaks. This is a hypothesis. It applies to every seeded run we have
+  (64k sweep and all 128k runs). Test: `scripts/loop_replay.py` resamples the first repeat and the 10th repeat of
+  12 loops with seed 1, with no seed, and with no seed plus presence_penalty 1.5.
+
+### Loops, part 3: the full 100 tasks (Dec 21, job 662057 finished)
+
+Same as 660082 (128k, caching on, seed 1, stratified 100) except `PASS_REASONING=1`. Not yet scored.
+
+| | ReAct before (660082) | ReAct with fix (662057) | ACM before | ACM with fix | paper ReAct / ACM |
+|---|---|---|---|---|---|
+| tasks with a loop (5+ identical commands in a row) | 72 | **42** | 84 | **33** | |
+| share of commands inside loops | 61% | 61% | 54% | 58% | |
+| tool calls per task, mean (median) | 243 (194) | 192 (130) | 259 (238) | 166 (78) | 74.7 / 77.6 |
+| same, tasks without a loop | 107 (108), n=28 | **97 (58)**, n=58 | 136 (109), n=16 | **82 (58)**, n=67 | |
+| peak tokens, mean | 90k | 75k | 98k | 65k | 59k / 46k |
+| same, tasks without a loop | 66k | **55k** | 75k | **49k** | |
+| first source edit, median step | 42 | 16 | 77 | 16 | |
+| how runs ended: model's submit_patch / context stop / step limit | 62 / 20 / 17 | 64 / 19 / 16 | 80 / 11 / 8 | 73 / 11 / 14 | |
+| minutes per task | 18.9 | 14.4 | 24.2 | 14.2 | |
+
+- **The fix about halves the looping tasks** (72 to 42 for ReAct, 84 to 33 for ACM) and the model starts editing
+  much earlier (step 16 instead of 42 to 77).
+- **Tasks that don't loop now look like the paper.** Tool calls: mean 97 / 82, median 58 for both arms, against the
+  paper's 74.7 / 77.6. Peak tokens: 55k / 49k against 59k / 46k. The remaining gap in the averages is almost all loops.
+- **The loops that remain are as bad as before:** 99.9% of repeats are exact copies of the whole step, the first repeat
+  is already exact in 62 of 76 loops, and 67 of the 69 loops that reach 50 repeats last until the task ends. A looping
+  task now averages about 330 calls and runs until the context stop or the step limit.
+- **ACM still almost never compresses** (2 of 100 tasks used its context tool). Its lower peak here comes from fewer
+  loops, not from compression. With one seed the ACM vs ReAct loop difference (33 vs 42) may be noise.
+- Next: score both runs (Pass@1), and the loop replay test for the fixed seed.
+
