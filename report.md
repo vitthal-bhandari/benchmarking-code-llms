@@ -1537,3 +1537,39 @@ noise) and once with `PREFIX_CACHE=1`.
   time, against 14.3 s here with 8, because each extra conversation adds more re-reading.
 - With caching the 150-minute task limit should almost never bind: 500 steps at a few seconds each is under 30
   minutes. So the rerun's pass rates will measure the agents, not server speed.
+
+## Why our agent takes about 3x the paper's steps: it loops, because its own reasoning never reaches it again (Dec 20)
+
+Measured with `scripts/analyze_step_kinds.py` on the 103 finished runs of the stopped 128k job 655675 and on the
+594 64k v2.1 ReAct and ACM runs (3 seeds). A "loop" is 5 or more identical commands in a row.
+
+| | 128k (job 655675) | 64k v2.1 | paper |
+|---|---|---|---|
+| steps per task, mean | 231 | 137 | 75 to 78 |
+| share of steps inside loops | **55%** | **35%** | - |
+| tasks with at least one loop | 89 of 103 | 378 of 594 | - |
+| steps per task, loops left out | about 104 | **90** (median 86) | 75 to 78 |
+
+- **Most of the gap is loops, not missing tools.** The model repeats the exact same command, often hundreds of
+  times: `date` 439 times in django-10973, one `sed -n '635,650p'` 455 times in django-12419. Every repeat got
+  the same output. Without the loops our 64k agent is close to the paper's step count, so the paper's extra
+  editor and submit tools can explain at most a small part.
+- **Loops cost solved tasks** (64k, ReAct and ACM, 3 seeds): 43% solved with no loop, 32% with short loops,
+  23% with a loop of 50 or more.
+- **Inside loops the model writes no reasoning at all** (median 0 characters per step). Over a run its reasoning
+  fades: empty on 21% of steps 0 to 24, 44% at 50 to 74, 80% at 125 to 149, over 90% after step 150 (128k ReAct;
+  the 64k runs look the same).
+- **Likely cause, a harness bug: the model's earlier reasoning is dropped from the conversation.**
+  1. Qwen3.5's chat template is built to keep the reasoning of every assistant turn after the task message,
+     that is all our agent steps (`loop.index0 > ns.last_query_index`). Without it each past turn is shown as an
+     empty `<think></think>` block followed by a bare tool call.
+  2. Our messages carry the reasoning as `reasoning_content`. vLLM 0.21 reads only `reasoning`
+     (`vllm/entrypoints/chat_utils.py`, `reasoning = message.get("reasoning")`), so it never reaches the template.
+  3. The prompt sizes confirm it: on 451 steps with real reasoning (median about 186 tokens), the next prompt
+     grew by the visible text and command output only (median difference -6 tokens).
+  So after a few dozen steps the model sees a long history of its own turns with empty thinking, copies that
+  pattern, stops thinking, and repeats its last command.
+- This is a likely cause, not yet a proven one. The test: pass the reasoning back as `reasoning` and change nothing
+  else, then compare loop share, steps, peak tokens and pass rate. Expect more tokens per step (about +190),
+  far fewer steps, and peak tokens closer to the paper's 59k / 46k.
+- All our v2.1 results so far (64k sweep, job 655675, and the running caching rerun 660082) have this bug.
