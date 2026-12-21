@@ -1597,4 +1597,36 @@ tasks are the ones that looped worst before. The whole job took 2 min 48 s inclu
   they were solved 33 of 56 and 43 of 52 times. The patches are not scored yet. ReAct's 12419 patch also edits
   `django/core/checks/security/base.py`, which may or may not break tests. So this shows the loops are gone, not
   that more tasks get solved. The 100-task rerun answers that.
-- This confirms the cause found above: dropped reasoning made the model stop thinking and loop.
+- ~~This confirms the cause found above~~ Too strong: the 100-task run (below) shows dropped reasoning is only part
+  of the cause.
+
+## Loops, part 2: the fix halves looping tasks, and the loops left are exact copies (Dec 20, job 662057, partial)
+
+Job 662057 is the 100-task run with `PASS_REASONING=1` (otherwise identical to 660082). These numbers use the
+69 (ReAct) and 70 (ACM) tasks finished at about 2 h 15 min. The unfinished tasks are likely the longest, so the
+final loop numbers will probably be somewhat worse.
+
+| | baseline ReAct (660082) | fix ReAct | baseline ACM | fix ACM |
+|---|---|---|---|---|
+| reasoning sent back | no | yes | no | yes |
+| empty reasoning after step 100 | 92% | 0% | 74% | 0% |
+| tasks with a loop (5+ identical commands in a row) | 72% | **38%** (26/69) | 84% | **36%** (25/69) |
+| share of commands inside loops | 61% | 60% | 54% | 65% |
+| longest loop | 472 | 481 | 341 | 491 |
+| steps per task, mean | 243 | 196 | 256 | 176 |
+
+- **Finding 1: passing the reasoning back halves the share of tasks that loop** (72 to 84% down to 36 to 38%).
+  It is a real effect on its own and worth keeping as a result.
+- **Finding 2: the loops that remain are exact copies.** In 99.9 to 100% of repeats the whole step (reasoning, text
+  and command) is byte-identical to the step before, and so is the command output. The model is still "thinking",
+  but it writes the same thinking again, word for word, hundreds of times (`scripts/analyze_loop_copies.py`; examples:
+  astropy-13236 copies a 500-character plan 361 times; django-11066 re-runs a grep with empty output 480 times).
+- **Finding 3: a loop is an absorbing state.** The first repeat is already an exact copy in 48 of 53 loops. Of the
+  49 loops that reach 50 repeats, 47 last until the task ends (step limit or time limit). Loops start at a median
+  of step 34. So almost every loop costs the rest of the task.
+- **New suspect: the fixed sampling seed.** Every request carries `seed: 1` (`serve_and_run_swebench.slurm`, added
+  for reproducibility). vLLM then samples every step from the same stream of random numbers. Once two steps see
+  nearly the same context, the same random numbers pick the same tokens again, which would explain exact copies
+  at temperature 0.6 and why a loop never breaks. This is a hypothesis. It applies to every seeded run we have
+  (64k sweep and all 128k runs). Test: `scripts/loop_replay.py` resamples the first repeat and the 10th repeat of
+  12 loops with seed 1, with no seed, and with no seed plus presence_penalty 1.5.

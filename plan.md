@@ -1310,3 +1310,23 @@ Supersedes batches 1 and 4 above for now.
   Every earlier v2.1 number (64k sweep, 655675, 660082) has the bug and should be treated as the "reasoning dropped" variant.
 - Tillicum cost, corrected: $62 for the six v2.1 jobs (about 69 GPU-hours) is $0.90 per GPU-hour, not the $0.59
   average noted in November. At 10 to 13 h the 128k job costs about $9 to 12.
+
+## Update (Dec 20 2026, evening): loops as an early contribution
+User's call: make "why coding agents loop, and how to stop it" one of the project's first contributions. Dig into
+the cause first, then cures. What we know (report.md, "Loops, part 2"): passing reasoning back halves looping tasks;
+the loops left are exact copies of the whole step and almost never end.
+- **Hypotheses, each with a cheap test:**
+  1. Dropped reasoning (tested: explains about half of looping tasks).
+  2. Fixed per-request seed makes copies exact and permanent. Test: `sbatch scripts/loop_replay.sh` (at most $0.90).
+     If fresh samples rarely copy, the seed is the main lock. Then rerun 100 tasks with a per-step seed (still
+     reproducible) and nothing else changed.
+  3. The model copies its own recent steps whatever the seed (self-reinforcing repetition, as in text generation;
+     check Xu et al. 2022, "Learning to Break the Loop"). Same replay: if fresh samples still copy, this is it.
+  4. Uninformative feedback: identical output gives the model nothing new (e.g. a grep that finds nothing).
+     Check which command kinds and outputs start loops.
+  5. Sampling: no presence or repetition penalty. The replay's `noseed_pp` condition gives a first read.
+- **Cures, cheapest first:** sampling (per-step seed, penalty); harness (detect an exact repeat and say so: "you ran
+  this exact command N times; the output did not change"); context (collapse repeated steps into one).
+- **Measures for every test:** share of tasks with a loop, share of commands in loops, steps per task, Pass@1.
+- **Order:** let 662057 finish and push; run the replay; decide the next 100-task run from its result.
+
