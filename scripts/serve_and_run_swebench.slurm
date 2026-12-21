@@ -237,6 +237,12 @@ if [ -n "${CACHE_BENCH:-}" ]; then
   python scripts/cache_bench.py run --url "http://127.0.0.1:${PORT}" --model "$MODEL_NAME" --passes "${BENCH_PASSES:-1}" --out "$CACHE_BENCH"
   exit
 fi
+# LOOP_REPLAY=1: resample the start of saved loops under different seeds, then stop (scripts/loop_replay.py)
+if [ -n "${LOOP_REPLAY:-}" ]; then
+  source agent-venv/bin/activate
+  python scripts/loop_replay.py run --url "http://127.0.0.1:${PORT}" --model "$MODEL_NAME" --out "results/loop_replay/tillicum_${SLURM_JOB_ID:-local}"
+  exit
+fi
 
 # Point the agent at this same node — no manual api_override editing needed.
 # api_base is the ONLY thing we inject: it's infra (where the server landed),
