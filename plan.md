@@ -1333,4 +1333,54 @@ the loops left are exact copies of the whole step and almost never end.
   without a loop match the paper's calls and peak tokens closely; loops are now the whole gap. Next, in parallel:
   (a) score 660082 and 662057 on Klone, (b) `sbatch scripts/loop_replay.sh` on Tillicum. If the seed is the lock,
   the next 100-task run changes only the seed (per step); if not, test a harness-side repeat warning.
+- **Dec 21, replay result (report.md, "Loops, part 4"):** the fixed seed makes the first repeat certain (100% vs 23%
+  unseeded); after 10 copies the model copies 100% even unseeded; presence penalty does not help deep in a loop.
+  Proposed next, one change at a time: (1) `SEED_PER_STEP=1` (seed = base seed + step number), 100 tasks, both arms,
+  otherwise identical to 662057, about $3. (2) Then a harness rule that steps in at the first exact repeat.
+
+## End of day Dec 21 2026: summary, and what to do next
+
+**What changed (Dec 20 to 21)**
+- Prefix caching on (`PREFIX_CACHE=1`): about 10x faster, same replies. A 100-task, two-arm 128k run now takes about
+  3.2 to 3.3 h of agent time (was 12 h and still cut off), so about $3 instead of $11.
+- `PASS_REASONING=1`: the model's past reasoning now reaches it again (vLLM reads `reasoning`, we sent
+  `reasoning_content`). Looping tasks fell from 72 to 42 (ReAct) and 84 to 33 (ACM); first edit at step 16, not 42 to 77.
+- Tasks that don't loop now match the paper: median 58 tool calls (paper 75 / 78), peak 55k / 49k (paper 59k / 46k).
+- Loop replay (job 663519): the fixed `seed: 1` on every request makes the first repeat certain (100% vs 23% unseeded);
+  after 10 copies the model copies itself 100% even unseeded. Loops are exact copies of the whole step and almost
+  never end.
+- New scripts: `analyze_step_kinds.py`, `analyze_loop_copies.py`, `check_reasoning_passthrough.py`, `loop_replay.py/.sh`.
+- Runs: 660082 (baseline: caching, reasoning dropped), 662023 (2-task check), 662057 (100 tasks with the fix).
+  Scoring of 660082 and 662057 is running on Klone (jobs 44471573 to 44471585).
+- Decided: loops are an early contribution of the project ("why coding agents loop, and how to stop it").
+
+**Tomorrow, in order**
+1. **Read the Klone scores.** Pass@1 for 660082 vs 662057, per arm, split by loop / no loop and by how the run ended
+   (model's `submit_patch` vs context stop vs step limit, the advisor's model vs harness split). Push the reports from Klone.
+2. **Build `SEED_PER_STEP=1`** (seed = base seed + step number, so runs stay reproducible). Test it locally, then the
+   2-task check, then 100 tasks, both arms, otherwise identical to 662057 (about $3, at most $5.40).
+3. **Look at how loops start** in 662057: which command kinds, whether the output was empty or unchanged, at what step
+   and context size. Replay the ACM arm too. Read Xu et al. 2022 ("Learning to Break the Loop") and the agent-loop work.
+4. **Design the harness cure for what the seed fix leaves.** The pre-registered `loop` rule (docs/preregistration_flaws.md)
+   only nudges after 5 repeats in 10 steps; the replay says that is too late (locked in by 10). Try stepping in at the
+   first exact repeat: tell the model it ran the same command and got the same output, or drop the duplicate step.
+5. **Prepare the Wednesday advisor meeting:** the paper match table, the loop story (two causes found, two cures), costs.
+
+**Roadblocks before larger 128k runs (500 tasks, 3 seeds, more arms)**
+- **Loops are still the main cost and the main gap to the paper.** A looping task takes about 330 calls and runs to the
+  context stop or step limit; 33 to 42% of tasks still loop. Scaling up now would mostly buy loops. Fix them first.
+- **Every result so far carries two harness bugs** (dropped reasoning, fixed seed). Earlier v2.1 numbers (64k sweep,
+  655675, 660082) are the "buggy" variant; the large runs need a fresh baseline once both fixes are in.
+- **ACM almost never compresses** (2 of 100 tasks). The paper's main ACM effect (peak 59k to 46k) is not reproduced, so a
+  memory comparison at 128k is not meaningful yet. Revisit once loops are gone (loops may crowd it out), then check
+  prompt and tool differences against the paper (their editor and submit tools).
+- **Scoring capacity on Klone.** 400 more tasks means about 400 more images: Docker Hub pull limits and the shared
+  scrubbed disk pool (it filled up twice on Dec 18 to 19). Unpack on compute-node disk, check `hyakstorage` first.
+- **Environment check for new tasks.** Agent shell passed 97 of 100; the other 400 tasks need the same pre-flight check.
+- **Compute.** Dumpling is busy with other users' jobs, so runs go to Tillicum ($0.90 per GPU-hour). A 500-task run
+  needs about 16 h at the current pace: split it into several jobs under the time limit, or raise `WORKERS` (the GPU
+  KV cache was only about 18% used).
+- **Precision.** 100 tasks and one seed give Pass@1 within about +/-9 points; claims need more seeds or the full 500
+  (the stratified order is nested, so the sample can grow).
+- **Minor:** 1 to 2 tasks per run end in `RepeatedFormatError`; check what the model sent.
 
