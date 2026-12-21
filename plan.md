@@ -1303,5 +1303,10 @@ Supersedes batches 1 and 4 above for now.
   survive litellm? (b) 2 tasks that looped 400+ times (django-10973, django-12419; `configs/reasoning_check_2.txt`),
   both arms, at most $1.80. Pass = `analyze_step_kinds.py` says reasoning sent back "yes", cache hit rate stays high,
   and far fewer steps. (c) Then the 100-task rerun with the fix.
+- **Dec 20, fix checked (job 662023, $0.04):** (a) passed, reasoning survives litellm. (b) passed: the 2 looping tasks
+  took 21 to 51 steps instead of 149 to 500, with no loops, no empty reasoning, model-submitted patches, and cache hits
+  at 93%. Caveat: 2 easy tasks, unscored. Next: (c) the 100-task rerun, both arms, with `PASS_REASONING=1`; score it
+  and 660082 on Klone; then compare steps, peak tokens and Pass@1 with the paper (74.7/77.6 calls, 59k/46k, 0.489/0.508).
+  Every earlier v2.1 number (64k sweep, 655675, 660082) has the bug and should be treated as the "reasoning dropped" variant.
 - Tillicum cost, corrected: $62 for the six v2.1 jobs (about 69 GPU-hours) is $0.90 per GPU-hour, not the $0.59
   average noted in November. At 10 to 13 h the 128k job costs about $9 to 12.

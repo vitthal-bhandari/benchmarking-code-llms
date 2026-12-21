@@ -1573,3 +1573,28 @@ Measured with `scripts/analyze_step_kinds.py` on the 103 finished runs of the st
   else, then compare loop share, steps, peak tokens and pass rate. Expect more tokens per step (about +190),
   far fewer steps, and peak tokens closer to the paper's 59k / 46k.
 - All our v2.1 results so far (64k sweep, job 655675, and the running caching rerun 660082) have this bug.
+
+### The fix on 2 tasks: no loops, 5 to 15 times fewer steps (Dec 20, Tillicum job 662023)
+
+Same settings as the caching rerun 660082 (128k, caching on, seed 1), with only `PASS_REASONING=1` added. The two
+tasks are the ones that looped worst before. The whole job took 2 min 48 s including the 70 s server start, about $0.04.
+
+| task, arm | steps before (660082) | longest identical run before | steps with fix (662023) | longest run with fix |
+|---|---|---|---|---|
+| django-10973, ReAct | 298 | 236 | **27** | 1 |
+| django-10973, ACM | 453 | 334 | **21** | 1 |
+| django-12419, ReAct | 500 (limit) | 426 | **51** | 1 |
+| django-12419, ACM | 149 | 49 | **34** | 1 |
+
+- **The reasoning now reaches the model.** The free check showed `reasoning` survives litellm, and the step
+  analysis confirms it: the next prompt now grows by about the reasoning's size (median 183 tokens beyond the visible
+  text, against reasoning of median 241). Before, it grew by 0.
+- **The model keeps thinking.** No step had empty reasoning (before: 4 to 30% of steps 0 to 49, 96 to 100% after
+  step 100).
+- **No loops at all**, and all 4 runs ended with the model calling `submit_patch` itself, with a real patch.
+- Prompts stay small: peak 14.4k tokens for 10973 ReAct. Prefix caching still hit 93%.
+- **Limits of this check.** It's 2 tasks and one seed, and both are easy tasks: across all our past scored runs
+  they were solved 33 of 56 and 43 of 52 times. The patches are not scored yet. ReAct's 12419 patch also edits
+  `django/core/checks/security/base.py`, which may or may not break tests. So this shows the loops are gone, not
+  that more tasks get solved. The 100-task rerun answers that.
+- This confirms the cause found above: dropped reasoning made the model stop thinking and loop.
