@@ -16,9 +16,11 @@ Removing the duplicate steps needs no test of its own: the history is then the d
 "remove duplicates and warn" is `note` at d = 1.
 
 What is counted, as a share of samples:
-  exact      same reasoning, text and command as the looped step
+  exact      same reasoning, text and command as the newest copy in the history
   same cmd   same command
-  same rsn   same reasoning, whatever the command. High here with a low `same cmd` is a near loop
+  same rsn   same reasoning as the newest copy, whatever the command. High with a low `same cmd` is a near loop
+  as run     (seed1 only) exactly the step the real run took next. This is the check on the replay itself
+             (until Dec 21 `exact` compared with the first copy, whose reasoning can differ from later copies)
   new cmd    a command that appears nowhere earlier in the conversation
 
   loop_replay_depth.py make runs/<react run> runs/<acm run>     # writes configs/loop_replay_depth.json.gz
@@ -149,8 +151,20 @@ def run(url, model, out):
     report(f"{out}/samples.json")
 
 
+def turn(m):
+    return {"cmd": cmd_of(m), "reasoning": (m.get("reasoning_content") or "").strip(), "content": (m.get("content") or "").strip()}
+
+
 def report(path):
     res = json.load(open(path))
+    with gzip.open(FIXTURE, "rt") as fh:
+        convs = {(c["arm"], c["id"]): c for c in json.load(fh)}
+    for r in res:
+        if "error" not in r:
+            c = convs[(r["arm"], r["id"])]
+            last = turn(c["messages"][c["cuts"][str(r["d"])] - 2])      # the newest copy the model saw
+            r["exact"], r["same_rsn"] = r["got"] == last, r["got"]["reasoning"] == last["reasoning"]
+            r["as_run"] = r["cond"] == "seed1" and r["got"] == turn(c["messages"][c["cuts"]["1"]])
     bad = [r for r in res if "error" in r]
     res = [r for r in res if "error" not in r]
     lines = [f"{len(res)} samples, {len(bad)} errors" + (f" (first: {bad[0]['error']})" if bad else "")]
@@ -167,7 +181,8 @@ def report(path):
                     by[r["id"]].append(r["same_cmd"])
                 share = lambda k: f"{sum(r[k] for r in rs) / len(rs):.0%}"
                 lines.append(f"  {cond:9s} {d:2d}  {len(rs):4d}  {share('exact'):>5s}  {share('same_cmd'):>8s}  "
-                             f"{share('same_rsn'):>8s}  {share('new_cmd'):>7s}   {sum(all(v) for v in by.values())}/{len(by)}")
+                             f"{share('same_rsn'):>8s}  {share('new_cmd'):>7s}   {sum(all(v) for v in by.values())}/{len(by)}"
+                             + (f"   as run {share('as_run')}" if cond == "seed1" else ""))
     text = "\n".join(lines)
     print(text)
     open(os.path.join(os.path.dirname(path), "summary.txt"), "w").write(text + "\n")

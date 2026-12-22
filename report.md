@@ -1735,7 +1735,7 @@ message (`loop.index0 > ns.last_query_index`). So one mid-run user message blank
 - our pre-registered `loop` and `warn` rules, which send their warning as a user message;
 - format-error messages: 13 ReAct and 18 ACM runs of 662057 had at least one message like this before the final STOP.
 
-Harness warnings should go inside the command output instead. `loop_replay_depth.py` compares the two.
+This first suggested putting warnings inside the command output. The replay in part 8 shows the opposite works better.
 
 ### Loops, part 7: how a loop starts (Dec 21, 662057, `scripts/analyze_loop_onset.py`)
 
@@ -1797,3 +1797,42 @@ context STOP (72%), ACM 38 of 56 (68%). With every other ending it is 20 of 57 a
 3. **Nothing is submitted after three replies with no tool call** (`RepeatedFormatError`). In 662057 all three such runs
    hit the 8192-token reply limit. One of them, ACM sphinx-8120, had already edited the right file.
 
+### Loops, part 8: the per-step seed works on 12 tasks, and what breaks a loop (Dec 21, jobs 668227 and 668228)
+
+**12-task check (668228, both arms; only the seed changed from 662057).** Not scored yet.
+
+| same 12 tasks | ReAct 662057 | ReAct new seed | ACM 662057 | ACM new seed |
+|---|---|---|---|---|
+| tasks with an exact loop | 12 | 0 | 6 | 2 |
+| tasks with any loop (wide measure) | 12 | 2 | 6 | 2 |
+| steps per task | 373 | 78 | 196 | 118 |
+| empty patches | 7 | 1 | 3 | 0 |
+
+- These tasks were picked because ReAct looped on them, so part of the ReAct drop is chance. They were not picked on ACM.
+- Loops can still happen. ACM django-10973 writes "I'm stuck in a loop. Let me think about this differently", then runs
+  the same command 24 times, and later another one 288 times.
+
+**Longer replay (668227, 24 loops, 3888 samples, 0 errors).** Share of samples that run the same command again:
+
+| copies already in the history | 1 | 2 | 3 | 5 | 10 |
+|---|---|---|---|---|---|
+| ReAct, no change | 20% | 58% | 85% | 93% | 98% |
+| ReAct, warning in the command output | 15% | 39% | 53% | 59% | 55% |
+| ReAct, warning as a user message | | 12% | | 27% | 21% |
+| ReAct, repeated output replaced by a pointer | | 41% | | 82% | 96% |
+| ACM, no change | 18% | 64% | 81% | 86% | 88% |
+| ACM, warning in the command output | 18% | 50% | 57% | 57% | 53% |
+| ACM, warning as a user message | | 4% | | 12% | 11% |
+| ACM, repeated output replaced by a pointer | | 52% | | 82% | 87% |
+
+- **The replay can be trusted:** with seed 1 it gives exactly the step the real run took in 22 of 24 samples per arm. The
+  first summary showed 67% because it compared with the first copy of the step, whose reasoning can differ from the
+  later ones. The scoring is fixed and `summary.txt` can be rebuilt with `report`.
+- **A loop locks in between the second and third copy.** After one copy the model repeats about 1 time in 5, after three
+  more than 4 times in 5. So a rule should act at the second copy.
+- **A warning as a user message works best,** the opposite of what part 6 suggested. Such a message also hides all earlier
+  reasoning, which removes the text being copied. That may be why it works, but this test cannot separate the two. The
+  cost is that the model loses its past thinking on the task.
+- **Removing the repeated steps from the history** should do about as well (the 1-copy column) and keeps the reasoning.
+- **Pointers alone, half of our existing `loop` rule, barely help** once there are 5 copies.
+- This measures only the next step, not whether the task is then solved.
