@@ -41,6 +41,7 @@ import litellm
 import requests
 
 from minisweagent.agents.default import DefaultAgent
+from minisweagent.exceptions import FormatError
 from minisweagent.models.utils.actions_toolcall import BASH_TOOL
 
 # PASS_REASONING=1: show the model its own earlier reasoning again. Qwen3.5's chat template keeps the
@@ -55,6 +56,25 @@ PASS_REASONING = os.environ.get("PASS_REASONING", "0") == "1"
 # repeat it word for word (report.md, "Loops, part 4"). The seed is base * 1,000,000 + step number, so runs
 # stay reproducible and different base seeds never overlap. Default off keeps old runs reproducible.
 SEED_PER_STEP = os.environ.get("SEED_PER_STEP", "0") == "1"
+
+
+# Three harness gaps found in job 662057 (report.md, "Failure analysis of 662057"). All off by default.
+# SUBMIT_STAGED=1: submit every change to tracked files since the task's own commit. Plain `git diff` skips what
+#   the model has `git add`ed (or committed), so finished patches came out empty. Files it never added stay out,
+#   as our prompt tells it.
+# SALVAGE_FORMAT=1: when the run ends after too many replies in a row with no valid tool call, submit the current
+#   changes, as at the step and context limits. Before, nothing was submitted.
+# SAVE_OUTPUT_CAP=200000: keep at most this many characters of each command output in the saved files (start and
+#   end). The model is not affected: it already sees a shortened copy. One runaway command once saved 2.4 GB.
+SUBMIT_STAGED = os.environ.get("SUBMIT_STAGED", "0") == "1"
+SALVAGE_FORMAT = os.environ.get("SALVAGE_FORMAT", "0") == "1"
+SAVE_OUTPUT_CAP = int(os.environ.get("SAVE_OUTPUT_CAP") or 0)
+
+
+def drop_binary_files(diff: str) -> str:
+    """Remove files git can only describe as "Binary files differ": one of them makes the whole patch fail to apply."""
+    parts = re.split(r"(?m)^(?=diff --git )", diff)
+    return "".join(p for p in parts if not re.search(r"(?m)^Binary files .* differ$", p.split("\n@@", 1)[0]))
 
 
 def step_seed(base: int, step: int) -> int:
@@ -382,8 +402,14 @@ FORCED_SUBMIT_CMD = "cd /testbed && echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT &
 # diff at the step / wall-time limit as SWE-agent's autosubmission does.
 # Test files are left out, as the stock swebench.yaml tells the model to do, so the
 # SWE-bench test patch still applies cleanly on top.
+DIFF_PATHS = "-- . ':(exclude,glob)**/tests/**' ':(exclude,glob)**/test_*.py'"
 SUBMIT_DIFF_CMD = ("cd /testbed && echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT && "
-                   "git diff -- . ':(exclude,glob)**/tests/**' ':(exclude,glob)**/test_*.py'")
+                   f"git diff {DIFF_PATHS}")
+# SUBMIT_STAGED: against the task's own commit, unless the model moved to a commit that does not contain it
+# (then the current one, or the patch would hold the project's history).
+SUBMIT_STAGED_CMD = ("cd /testbed && echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT && B={base} && "
+                     "{{ git merge-base --is-ancestor $B HEAD 2>/dev/null || B=HEAD; }} && "
+                     f"git diff $B {DIFF_PATHS}")
 
 SUBMIT_PATCH_TOOL = {
     "type": "function",
@@ -632,7 +658,11 @@ class MemoryAgent(DefaultAgent):
             _install_memory_tools(model, self._extra_tools)
         self.mask_window = mask_window
         self._n_masked = 0        # A4: observations replaced by the placeholder
-        self._submit_via = None   # v2.1: submit_patch | sentinel | stop_forced | step_limit | time_limit
+        self._submit_via = None   # v2.1: submit_patch | sentinel | stop_forced | step_limit | time_limit | format_error
+        self._base_commit = None  # SUBMIT_STAGED: the commit the task starts from
+        self._plain_diff_chars = None   # SUBMIT_STAGED: size of the patch plain `git diff` would have given
+        self._staged_changed_patch = None
+        self._n_outputs_cut = 0   # SAVE_OUTPUT_CAP
         self.context_cap = context_cap
         self.summarize_at = summarize_at
         self.keep_last_k = keep_last_k
@@ -682,6 +712,12 @@ class MemoryAgent(DefaultAgent):
         compressed. Everything mini-swe-agent adds (system, task, assistant turns,
         observations) flows through here."""
         for m in messages:
+            raw = (m.get("extra") or {}).get("raw_output") if SAVE_OUTPUT_CAP and isinstance(m, dict) else None
+            if isinstance(raw, str) and len(raw) > SAVE_OUTPUT_CAP:
+                half = SAVE_OUTPUT_CAP // 2
+                m["extra"]["raw_output"] = (raw[:half] + f"\n[{len(raw) - 2 * half} characters not saved]\n"
+                                            + raw[-half:])
+                self._n_outputs_cut += 1
             try:
                 self.raw_messages.append(copy.deepcopy(m))
             except Exception:
@@ -977,7 +1013,19 @@ class MemoryAgent(DefaultAgent):
         environment raises Submitted when the first output line is the sentinel."""
         from minisweagent.exceptions import Submitted
         self._submit_via = via
-        out = self.env.execute({"command": SUBMIT_DIFF_CMD})  # raises Submitted on success
+        cmd = SUBMIT_DIFF_CMD
+        if SUBMIT_STAGED:
+            cmd = SUBMIT_STAGED_CMD.format(base=self._base_commit or "HEAD")
+            plain = self.env.execute({"command": f"cd /testbed && git diff {DIFF_PATHS}"}).get("output") or ""
+        try:
+            out = self.env.execute({"command": cmd})  # raises Submitted on success
+        except Submitted as e:
+            if SUBMIT_STAGED:
+                patch = drop_binary_files(e.messages[0]["extra"].get("submission") or "")
+                e.messages[0]["content"] = e.messages[0]["extra"]["submission"] = patch
+                self._plain_diff_chars = len(plain.strip())
+                self._staged_changed_patch = patch.strip() != plain.strip()
+            raise
         # only reached if the command failed (nonzero exit): record an empty patch
         self.logger.error(f"[v2.1] submit via {via} failed: {str(out.get('output'))[:300]}")
         raise Submitted({"role": "exit", "content": "",
@@ -999,6 +1047,10 @@ class MemoryAgent(DefaultAgent):
             self._n_masked += 1
 
     def query(self) -> dict:
+        if SUBMIT_STAGED and self._base_commit is None:   # before the model runs anything
+            out = self.env.execute({"command": "cd /testbed && git rev-parse HEAD"})
+            sha = (out.get("output") or "").strip()
+            self._base_commit = sha if re.fullmatch(r"[0-9a-f]{40}", sha) else "HEAD"
         if self._replay and not self._replayed:
             self._prefill_replay()
         if self._stop_call is not None and self.n_calls >= self._stop_call:
@@ -1399,7 +1451,16 @@ class MemoryAgent(DefaultAgent):
             pass
 
     def step(self) -> list[dict]:
-        result = super().step()
+        try:
+            result = super().step()
+        except FormatError as e:
+            # DefaultAgent.run counts this error after we raise it, and at the limit ends the run with no patch
+            limit = getattr(self.config, "max_consecutive_format_errors", 0) or 0
+            if SALVAGE_FORMAT and self.v21 and 0 < limit <= getattr(self, "n_consecutive_format_errors", 0) + 1:
+                self.logger.warning(f"[v2.1] {limit} replies in a row without a valid tool call — harness submits git diff")
+                self.add_messages(*e.messages)
+                self._submit_diff("format_error")
+            raise
         pt, ct = self._last_usage or (None, None)
         self._last_usage = None
         self.mem_steps.append({
@@ -1429,6 +1490,13 @@ class MemoryAgent(DefaultAgent):
             "pass_reasoning": PASS_REASONING,
             "seed": self._base_seed,
             "seed_per_step": SEED_PER_STEP,
+            "harness_fixes": {"no_internet": os.environ.get("NO_INTERNET") == "1",
+                              "keep_tmp": os.environ.get("KEEP_TMP") == "1", "submit_staged": SUBMIT_STAGED,
+                              "salvage_format": SALVAGE_FORMAT, "save_output_cap": SAVE_OUTPUT_CAP},
+            "base_commit": self._base_commit,
+            "plain_diff_chars": self._plain_diff_chars,
+            "staged_changed_patch": self._staged_changed_patch,
+            "n_outputs_cut": self._n_outputs_cut,
             "n_edits": len(edits),
             "n_retrievals": self.n_retrievals,
             "peak_ctx_tokens": max(ctx),

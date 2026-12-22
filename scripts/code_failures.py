@@ -16,7 +16,8 @@ BROAD / fine code (first match wins)
     fixed_but_broke   the issue's tests pass, an old test now fails
     broke_not_fixed   an old test fails or the code no longer runs, and the issue is not fixed
 Ended by: model (submitted on its own) | model_after_stop (submitted when told the context was full)
-  | harness_context | harness_steps | harness_time | crash (no valid tool call three times; nothing is submitted)
+  | harness_context | harness_steps | harness_time | crash (no valid tool call three times; nothing is submitted
+  unless SALVAGE_FORMAT=1, which submits the current changes)
 Loop: 5+ identical commands in a row, or 8 of 10 steps in a row whose command or reasoning already appeared in the
   10 steps before them (this also catches A-B-A-B loops and the same thought with a changing command).
 "Edited" is read from the commands (approximate), and only counts before the context STOP.
@@ -31,7 +32,8 @@ import analyze_v21 as A
 NAMES = {"NO PATCH": ["loop_before_edit", "no_edit", "edit_lost"],
          "WRONG PATCH": ["wrong_file", "wrong_logic", "partial_fix"],
          "BROKE EXISTING": ["broke_not_fixed", "fixed_but_broke"]}
-ENDS = {"stop_forced": "harness_context", "step_limit": "harness_steps", "time_limit": "harness_time", None: "crash"}
+ENDS = {"stop_forced": "harness_context", "step_limit": "harness_steps", "time_limit": "harness_time", "format_error": "crash",
+        None: "crash"}
 
 
 def loop_start(steps):
