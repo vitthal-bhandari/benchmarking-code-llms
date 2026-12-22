@@ -1736,3 +1736,64 @@ message (`loop.index0 > ns.last_query_index`). So one mid-run user message blank
 - format-error messages: 13 ReAct and 18 ACM runs of 662057 had at least one message like this before the final STOP.
 
 Harness warnings should go inside the command output instead. `loop_replay_depth.py` compares the two.
+
+### Loops, part 7: how a loop starts (Dec 21, 662057, `scripts/analyze_loop_onset.py`)
+
+- **The thought repeats before the command does.** One step before the looped command first appears, the reasoning is
+  already a word-for-word copy of the previous step's in 41% of ReAct loops and 58% of ACM loops. At random steps of
+  tasks that never loop it is 5 to 6%. The likeness climbs over about five steps (ReAct median 0.46, 0.57, 0.66, 0.83,
+  0.89), so a loop builds up. It is not one unlucky step.
+- **The same command twice with the same output is an early warning.** From there, 42 of 72 cases in ReAct (58%) and 33 of
+  39 in ACM (85%) go on to 20 or more copies or to the end of the task.
+- **Loops start early,** at step 35 / 44 (median) with 22k / 28k tokens in context. A full context is not the trigger.
+- **The commands are mostly test or script runs** (51% / 45% of loops, against 34% / 27% of steps elsewhere). An empty
+  output is not the main trigger: 8 of 41 and 8 of 33.
+- This describes what comes before a loop. It does not prove that repeated reasoning causes it.
+
+## Failure analysis of 662057 and a two-level codebook (Dec 21 2026)
+
+`scripts/code_failures.py` gives each failed task a broad and a fine code, and records separately who ended the run. This
+is the split the advisor asked for: patch or no patch first, wrong fixes divided, model or harness submission apart.
+
+| failed tasks | ReAct | ACM | meaning |
+|---|---|---|---|
+| **No patch** | **28** | **21** | |
+| loop before edit | 23 | 19 | looped and never edited a file the real fix edits |
+| no edit | 2 | 1 | never edited such a file, no loop |
+| edit lost | 3 | 1 | edited it, but the change was gone at the end |
+| **Wrong patch, nothing broken** | **14** | **23** | |
+| wrong file | 5 | 8 | only touches files the real fix does not (checked first, may also break tests) |
+| wrong logic | 6 | 12 | right file, none of the issue's tests pass |
+| partial fix | 3 | 3 | right file, some of the issue's tests pass |
+| **Broke existing code** | **7** | **8** | |
+| broke, not fixed | 6 | 4 | an old test fails and the issue is not fixed |
+| fixed but broke | 1 | 4 | the issue's tests pass, an old test fails |
+| **failed** | **49** | **52** | |
+
+**Finding 1: almost every empty patch is a loop that started before the first edit** (23 of 28 and 19 of 21).
+
+| when the loop starts | ReAct solved | ACM solved |
+|---|---|---|
+| before the first edit to the right file | 2 of 28 | 1 of 25 |
+| after it | 16 of 26 | 10 of 19 |
+| no loop | 33 of 46 | 37 of 56 |
+
+The loop measure here is wider than in parts 1 to 6 (it adds A-B-A-B loops and repeated thoughts), so it counts 54 / 44
+tasks, not 42 / 33. Harder tasks may also loop more, so removing the loop would not solve all 53 early-loop tasks.
+
+**Finding 2: when the model stops by itself, it is usually right.** ReAct solves 31 of the 43 tasks it submits before the
+context STOP (72%), ACM 38 of 56 (68%). With every other ending it is 20 of 57 and 10 of 44.
+
+**Finding 3: three gaps in our own harness.**
+1. **`/tmp` is wiped between commands.** Each command is its own `apptainer exec --contain`, which gives it a fresh `/tmp`.
+   Docker, which SWE-bench images are made for, keeps it. The model notices: "The directory is getting removed between
+   commands. This is very strange" (sphinx-8120, which then loops for 212 steps). In 660082 and 662057 (both arms),
+   73 of 89 attempts to reuse a `/tmp` file within three steps failed this way. In 662057 it touches 9 ReAct and 11 ACM
+   tasks. Most lose a step or two, but it is behind three empty patches: ReAct sphinx-8120 and django-14311, and partly
+   ACM pylint-4551. All our Apptainer runs have it.
+2. **Staged changes are not submitted.** The harness runs a plain `git diff`, which skips files the model has `git add`ed
+   and new files. ReAct astropy-13398 finished a two-file patch, staged it and submitted an empty one. It happened in
+   655675 too.
+3. **Nothing is submitted after three replies with no tool call** (`RepeatedFormatError`). In 662057 all three such runs
+   hit the 8192-token reply limit. One of them, ACM sphinx-8120, had already edited the right file.
+
