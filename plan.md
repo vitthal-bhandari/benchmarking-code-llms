@@ -1430,3 +1430,9 @@ login node before any GPU job: it is free and uses the real agent library.
   history with a copied step (bad) and with a step that moves on (good). The point to train is the second copy. Only
   worth it if the seed and a harness rule leave loops behind.
 - **Also worth keeping for the write-up:** loops start at 22k to 28k tokens, so a long context is not what triggers them.
+
+## Update (Dec 21 2026, end of day): the seed run is in (report.md, "Loops, part 9")
+- Exact loops 42 to 8 (ReAct) and 33 to 13 (ACM). ReAct meets the "under 10" rule; ACM is just above it.
+  **Keep `PASS_REASONING=1` and `SEED_PER_STEP=1` as the new baseline.** A loop rule is now optional, not urgent.
+- **Next, in order:** score 668716 on Klone; build the harness fixes (user: after this run); then why ACM rarely compresses.
+- **One more harness fix to add:** cap the command output we save, so one runaway command cannot block a push.

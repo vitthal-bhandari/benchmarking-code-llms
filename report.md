@@ -1836,3 +1836,32 @@ context STOP (72%), ACM 38 of 56 (68%). With every other ending it is 20 of 57 a
 - **Removing the repeated steps from the history** should do about as well (the 1-copy column) and keeps the reasoning.
 - **Pointers alone, half of our existing `loop` rule, barely help** once there are 5 copies.
 - This measures only the next step, not whether the task is then solved.
+
+### Loops, part 9: the per-step seed on 100 tasks (Dec 21 2026, job 668716)
+
+Same 100 tasks and settings as 662057; the only method change is a new seed at every step. Not scored yet.
+
+| 100 tasks per arm | ReAct 662057 | ReAct new seed | ACM 662057 | ACM new seed | paper (ReAct / ACM) |
+|---|---|---|---|---|---|
+| tasks with an exact loop | 42 | **8** | 33 | **13** | |
+| only a near loop | 7 | 3 | 8 | 2 | |
+| calls per task, mean | 192 | **89** | 165 | **84** | 74.7 / 77.6 |
+| calls per task, median | 129 | 69 | 77 | 63 | |
+| peak tokens, mean | 75k | **56k** | 65k | **51k** | 59k / 46k |
+| empty patches | 28 | **8** | 21 | **6** | |
+| submitted by the model before the context STOP | 43 | 81 | 56 | 90 | |
+| hit the 500-step limit | 16 | 0 | 14 | 0 | |
+| ACM used its context tool | | | 2 | 2 | |
+
+- **The fixed seed was the main remaining cause of loops.** This is the direct test that part 6 said was missing. Compared
+  task by task, about 37 ReAct tasks stopped looping and 3 started; for ACM about 25 and 5 (exact McNemar p < 0.001 for
+  both). One run cannot give that drop by luck.
+- **Exact loops did not turn into near loops.** Those fell too, so the worry in part 6 did not come true.
+- **Calls and peak tokens over all 100 tasks are now close to the paper** (calls 19% and 8% higher, peak 5% lower and 10%
+  higher). Before, this held only for the easier tasks.
+- **Loops that remain are still long.** 6 of 8 ReAct loops of 50+ repeats run to the end, 8 of 11 in ACM. Looping tasks hold
+  17% / 34% of all steps. They now start later, at step 81 / 113 (median) instead of 35 to 45.
+- **ACM still almost never compresses** (2 of 100 tasks), so its lower peak does not come from its memory tool.
+- **A command can save a huge file.** In ReAct pylint-7080 a test script looped forever on `os.path.dirname('/')` and printed
+  about 2.4 GB before it was stopped. The model saw a short version, but we saved all of it, twice, and GitHub refused the
+  push. The saved text is now cut to 50,000 characters; full copies are on Tillicum in `../run_backups`.
