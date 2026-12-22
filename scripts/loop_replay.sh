@@ -15,7 +15,8 @@
 # (configs/loop_replay.json.gz) with seed 1, with no seed, and with no seed plus presence_penalty 1.5,
 # then stops. No task images needed. At most 1 hour = $0.90.
 #
-#   Tillicum:  sbatch scripts/loop_replay.sh
+#   Tillicum:  sbatch scripts/loop_replay.sh          # the seed test above (job 663519)
+#              sbatch scripts/loop_replay.sh depth    # when loops lock in, and warnings (loop_replay_depth.py)
 #   Result:    results/loop_replay/tillicum_<JOBID>/summary.txt
 # =============================================================================
 set -uo pipefail
@@ -23,4 +24,5 @@ set -uo pipefail
 mkdir -p logs results/loop_replay
 set -a; source configs/models/qwen35-9b-128k.env; set +a
 export LOOP_REPLAY=1 PREFIX_CACHE=1
+[ "${1:-}" = depth ] && export LOOP_REPLAY_SCRIPT=scripts/loop_replay_depth.py
 bash scripts/serve_and_run_swebench.slurm

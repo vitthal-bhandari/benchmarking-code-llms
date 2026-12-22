@@ -1389,3 +1389,23 @@ the loops left are exact copies of the whole step and almost never end.
   Klone repo warning: `git gc` reports a bad tree object; likely scrubbed's 21-day deletion of old `.git` files. If it
   blocks a push, re-clone. Consider keeping the Klone clone outside scrubbed.
 
+## Update (Dec 21 2026, evening): per-step seed and longer replay, built and ready to run
+Built, tested with stand-in libraries only (`agent-venv` is not on the Mac). Run `scripts/test_step_seed.py` on a Tillicum
+login node before any GPU job: it is free and uses the real agent library.
+- `SEED_PER_STEP=1`: seed = base seed x 1,000,000 + step number. Off by default. The trace records `seed` and `seed_per_step`.
+  The few ACM summary and recall calls keep the base seed.
+- `sbatch scripts/loop_replay.sh depth`: 12 ReAct and 12 ACM loops, resampled after 1, 2, 3, 5 and 10 copies, with and
+  without a warning. 3888 samples, about $0.15.
+
+**Runs, in order**
+1. Longer replay and the 12-task check (`configs/loop_check_12.txt`, both arms), at the same time.
+   The check passes if the trace shows `seed_per_step: true`, `pass_reasoning: true`, and clearly fewer than 12 of 12 ReAct
+   tasks loop. These tasks were picked because they looped, so some drop is expected from chance alone: the check is for
+   bugs, not for the size of the effect. (662057 on these 12: exact loops ReAct 12, ACM 6; solved 5 and 6.)
+2. 100 tasks, both arms, only the seed changed from 662057, about $3.
+   Primary measure: tasks with an exact or a near loop (662057: ReAct 42 + 7, ACM 33 + 8). Also calls, peak tokens, Pass@1.
+   - under 10 exact loops per arm: keep both fixes as the baseline, move on to why ACM rarely compresses;
+   - fewer but still many, or exact loops turning into near loops: add the harness rule, designed from the replay;
+   - about the same: the seed idea is mostly wrong, and the harness rule is the main cure.
+
+**Before using the `loop` or `warn` rules:** move their text into the command output (report.md, "Loops, part 6").

@@ -1649,7 +1649,7 @@ Same as 660082 (128k, caching on, seed 1, stratified 100) except `PASS_REASONING
 
 - **The fix about halves the looping tasks** (72 to 42 for ReAct, 84 to 33 for ACM) and the model starts editing
   much earlier (step 16 instead of 42 to 77).
-- **Tasks that don't loop now look like the paper.** Tool calls: mean 97 / 82, median 58 for both arms, against the
+- **Tasks that don't loop now look like the paper** (corrected in part 6: this is an easier subset, not a match). Tool calls: mean 97 / 82, median 58 for both arms, against the
   paper's 74.7 / 77.6. Peak tokens: 55k / 49k against 59k / 46k. The remaining gap in the averages is almost all loops.
 - **The loops that remain are as bad as before:** 99.9% of repeats are exact copies of the whole step, the first repeat
   is already exact in 62 of 76 loops, and 67 of the 69 loops that reach 50 repeats last until the task ends. A looping
@@ -1669,7 +1669,7 @@ the first repeat (one copy of the step in the context) and 10 repeats in. 672 sa
 | no seed | **23%** (per task 0 to 63%) | **100%** |
 | no seed, presence_penalty 1.5 | 12% | 98% |
 
-- **Finding 4: the fixed seed is what starts most loops.** With `seed: 1` on every request, vLLM uses the same random
+- **Finding 4: the fixed seed is what starts most loops** (corrected in part 6: suspected, not shown). With `seed: 1` on every request, vLLM uses the same random
   numbers at every step. When the next step's context looks like the last one, those numbers pick the same tokens, so
   the first repeat is certain (100%). With fresh random numbers the model repeats only 23% of the time there.
 - **Finding 5: after a few copies, the model copies itself no matter what.** Ten repeats in, fresh samples copy 100% of
@@ -1681,7 +1681,7 @@ the first repeat (one copy of the step in the context) and 10 repeats in. 672 sa
   fresh random numbers; expect far fewer loops, but not zero, since 23% of first repeats still copy and later copies
   lock in. (2) Whatever is left needs the harness to step in early, at the first or second exact repeat, because by
   the tenth it is too late. Caveat: 12 tasks, one arm, and the cut points are ones where the run did loop.
-- This also means every seeded run we have (64k sweep, all 128k v2.1 runs) looped more than an unseeded one would.
+- If so, every seeded run we have (64k sweep, all 128k v2.1 runs) looped more than an unseeded one would. Not tested yet.
 
 ### Loops, part 5: scores (Dec 21, Klone, all 400 graded, 0 infrastructure failures)
 
@@ -1699,7 +1699,7 @@ the first repeat (one copy of the step in the context) and 10 repeats in. 672 sa
   margin is about +/-9 points, so "matches" is the honest claim, not "beats".
 - **The fix's score change is within noise.** ReAct: 17 tasks gained, 10 lost (net +7). ACM: 11 gained, 12 lost.
   Tasks the fix took out of a loop were solved more often (ReAct 16 to 26 of 43, ACM 28 to 33 of 56).
-- **The behaviour now matches too, for solved tasks:** peak tokens 60k / 48k against the paper's 59k / 46k. Tool calls
+- **Solved tasks are close to the paper's averages** (a subset against their all-task mean, see part 6): peak tokens 60k / 48k against the paper's 59k / 46k. Tool calls
   (161 / 116) are still above the paper's 75 / 78, mostly because of loops.
 - **A loop does not always mean failure.** About a third of looping ReAct tasks are still solved: some loops start
   after the fix is written, and the harness saves the diff at the limit. This matters for the codebook: a loop is a cost
@@ -1709,3 +1709,30 @@ the first repeat (one copy of the step in the context) and 10 repeats in. 672 sa
 - Gold-patch check of the sample passed earlier (100/100, Dec 19). The `gold_strat100.json` summary shows only the last
   scoring slice, as with every `local-eval-reports` file; the per-task reports are the source of truth.
 
+### Loops, part 6: corrections, near loops, and a problem with our loop warning (Dec 21, no new runs)
+
+**Corrections to parts 3 to 5**
+- We match the paper on Pass@1 only. The close tool-call and peak-token figures are for tasks without a loop, or solved
+  tasks, which are easier than average. Over all 100 tasks we use 192 / 166 calls and 75k / 65k peak tokens, against the
+  paper's 74.7 / 77.6 and 59k / 46k.
+- The replay does not show that the fixed seed starts most loops. All its cut points are places where the seeded run
+  went on to loop, so seed 1 had to copy there. Only a new run with a changing seed can tell.
+
+**Near loops.** At the first repeat, unseeded samples copy the last step's command 26% of the time but its reasoning 71%
+of the time (136 of 192, word for word). So a changing seed may turn exact loops into near loops: the same thought with a
+slightly different command. `analyze_loop_copies.py` now counts both. A near loop is 5 or more steps in a row that each
+repeat the last command or the last reasoning, in a task with no exact loop.
+
+| tasks out of 100 | ReAct 660082 | ReAct 662057 | ACM 660082 | ACM 662057 |
+|---|---|---|---|---|
+| exact loop | 72 | 42 | 84 | 33 |
+| only a near loop | 1 | 7 | 1 | 8 |
+| neither | 27 | 51 | 15 | 59 |
+
+**A user message hides the model's past reasoning.** Qwen's template keeps reasoning only for turns after the newest user
+message (`loop.index0 > ns.last_query_index`). So one mid-run user message blanks all earlier thinking, even with
+`PASS_REASONING=1`. This hits:
+- our pre-registered `loop` and `warn` rules, which send their warning as a user message;
+- format-error messages: 13 ReAct and 18 ACM runs of 662057 had at least one message like this before the final STOP.
+
+Harness warnings should go inside the command output instead. `loop_replay_depth.py` compares the two.

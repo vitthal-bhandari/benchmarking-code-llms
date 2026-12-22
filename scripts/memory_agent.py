@@ -50,6 +50,16 @@ from minisweagent.models.utils.actions_toolcall import BASH_TOOL
 # and it gradually stopped thinking and looped (report.md, Dec 20). Default off keeps old runs reproducible.
 PASS_REASONING = os.environ.get("PASS_REASONING", "0") == "1"
 
+# SEED_PER_STEP=1: give every agent step its own sampling seed. With one fixed `seed`, vLLM draws each
+# step from the same random numbers, so a step that sees nearly the same context as the last one tends to
+# repeat it word for word (report.md, "Loops, part 4"). The seed is base * 1,000,000 + step number, so runs
+# stay reproducible and different base seeds never overlap. Default off keeps old runs reproducible.
+SEED_PER_STEP = os.environ.get("SEED_PER_STEP", "0") == "1"
+
+
+def step_seed(base: int, step: int) -> int:
+    return int(base) * 1_000_000 + int(step)
+
 
 def _with_reasoning(messages: list[dict]) -> list[dict]:
     """Copy each assistant turn's `reasoning_content` into `reasoning` (outgoing copy only)."""
@@ -527,6 +537,8 @@ def _install_memory_tools(model, mem_tools=None):
         _acm_memory_tools = True
 
         def _query(self, messages, **kwargs):
+            if getattr(self, "_step_seed", None) is not None:
+                kwargs = {**kwargs, "seed": self._step_seed}
             return litellm.completion(
                 model=self.config.model_name,
                 messages=_with_reasoning(messages),
@@ -613,7 +625,10 @@ class MemoryAgent(DefaultAgent):
         # extra tools beyond bash, in the order the model sees them
         self._extra_tools = ((list(self._mem_tools) if self.is_acm else [])
                              + ([SUBMIT_PATCH_TOOL] if self.v21 else []))
-        if self._extra_tools or PASS_REASONING:  # the wrapper's _query is where reasoning is passed back
+        self._base_seed = (getattr(model.config, "model_kwargs", {}) or {}).get("seed")
+        assert not SEED_PER_STEP or self._base_seed is not None, "SEED_PER_STEP=1 needs SEED"
+        # the wrapper's _query is where reasoning is passed back and the step seed is set
+        if self._extra_tools or PASS_REASONING or SEED_PER_STEP:
             _install_memory_tools(model, self._extra_tools)
         self.mask_window = mask_window
         self._n_masked = 0        # A4: observations replaced by the placeholder
@@ -1062,6 +1077,8 @@ class MemoryAgent(DefaultAgent):
                 marked["content"] = orig + f"\n\n[CURRENT CONTEXT TOKEN: {proj}]"
             else:
                 marked = None
+        if SEED_PER_STEP:  # DefaultAgent.query raises n_calls to this number before it asks the model
+            self.model._step_seed = step_seed(self._base_seed, self.n_calls + 1)
         try:
             msg = super().query()
         finally:
@@ -1410,6 +1427,8 @@ class MemoryAgent(DefaultAgent):
             "summarize_at": self.summarize_at,
             "keep_last_k": self.keep_last_k,
             "pass_reasoning": PASS_REASONING,
+            "seed": self._base_seed,
+            "seed_per_step": SEED_PER_STEP,
             "n_edits": len(edits),
             "n_retrievals": self.n_retrievals,
             "peak_ctx_tokens": max(ctx),
