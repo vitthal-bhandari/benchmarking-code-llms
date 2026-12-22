@@ -1409,3 +1409,14 @@ login node before any GPU job: it is free and uses the real agent library.
    - about the same: the seed idea is mostly wrong, and the harness rule is the main cure.
 
 **Before using the `loop` or `warn` rules:** move their text into the command output (report.md, "Loops, part 6").
+
+## Update (Dec 21 2026, night): what the failure analysis changes (report.md, "Loops, part 7" and "Failure analysis")
+- **Order stays: the 100-task seed run goes first, with nothing else changed,** so it compares cleanly with 662057.
+- **Then fix the three harness gaps,** each behind a flag: keep one `/tmp` per task, submit staged and new source files, and
+  submit the current diff after `RepeatedFormatError`. The `/tmp` fix changes what the model sees, so it gets its own
+  comparison. The other two only change which patch is saved.
+- **Loop rule, if still needed after the seed run:** trigger at the second identical command and output, put the text in
+  the command output, and say what to do next (make the edit). Loops before the first edit are the ones to stop.
+- **Codebook for Wednesday:** the two-level table in report.md. Still to do: apply it to the 64k runs and update the
+  LaTeX table.
+
