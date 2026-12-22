@@ -1446,3 +1446,48 @@ login node before any GPU job: it is free and uses the real agent library.
   output. **New decision for the user: turn off internet in the task containers?** It did not change the scores here, but
   a model that can read the original pull request is a hole in any published number.
 - **More seeds are needed before any claim** against the paper or between the arms: one seed is about +/-9 points.
+
+## Design (Dec 22 2026): no internet for the agent, and the other harness fixes
+User decision: the agent must not have internet access while it works.
+
+**Facts.** The standard tools do not block the internet by themselves: SWE-bench creates its containers with no network
+option, and mini-swe-agent starts them with only `--rm` (both read from source, Dec 22). The ACM paper used Modal sandboxes
+and does not say whether they were online. So this is a stricter setup than the default, not a return to it. Say so in the
+paper.
+
+**How.** Each agent command already runs as its own `singularity exec`. With `NO_INTERNET=1` we add `--net --network none`
+to those commands. The container then has only its own localhost. The model server, model calls and image downloads run
+outside the container and are not affected. It also cuts the agent off from other services on the node, such as vLLM.
+- Apptainer documents `none` as open to normal users, but not whether it works together with `--fakeroot` or on an install
+  without setuid. Test on Tillicum first. Backup: run the same command inside `unshare --user --net`.
+- **Check in every task, before the agent starts:** a web request must fail and a localhost connection must work (test
+  suites start local servers). If either is wrong, stop the task. Save the result in `env_probe.json`.
+- **Prompt unchanged.** Grading unchanged: it runs separately, and some of its setup needs downloads.
+- **What we lose:** in 668716, 6 tasks per arm used the internet, mostly `pip install pytest` in sympy (sympy has its own
+  `bin/test`) and web pages named in the issue.
+
+**Other fixes, one switch each, all off by default:** one `/tmp` folder per task (`--bind`, deleted with the task); submit
+staged and committed changes; submit the current changes after `RepeatedFormatError`; cap each saved command output.
+Record in each trace which switches were on and when a submission fix changed the outcome.
+
+**Next experiment, before the advisor meeting (Dec 23):** 3 seeds x 100 tasks x both arms on the fixed harness, one job per
+seed, about 2.5 h and $2.50 each. First the 12-task check. The seed 1 run pairs with 668716. This turns on all fixes at
+once, unlike our usual one change at a time: they are validity fixes we keep whatever the score does. The submission fixes
+can still be separated, because the trace shows each task where they acted. `/tmp` and no internet cannot be separated.
+
+**Built (Dec 22), tested on the Mac only.** `scripts/test_harness_fixes.py` passes 23 checks and the earlier tests still
+pass. They use a stand-in for mini-swe-agent, so rerun the file on Tillicum with the real library.
+
+| switch | what it does | where |
+|---|---|---|
+| `NO_INTERNET=1` | no network in the task container; checked at the start of every task | `testbed_env.isolate` |
+| `KEEP_TMP=1` | one `/tmp` per task, in a private folder deleted with the task; checked the same way | `testbed_env.isolate` |
+| `SUBMIT_STAGED=1` | submits all changes to tracked files since the task's own commit, also staged or committed ones | `memory_agent._submit_diff` |
+| `SALVAGE_FORMAT=1` | three invalid replies in a row: submit the current changes (`submit_via` = `format_error`) | `memory_agent.step` |
+| `SAVE_OUTPUT_CAP=200000` | keeps the first and last half of any longer output in the saved files; the model sees no difference | `memory_agent.add_messages` |
+
+- New files the model never `git add`s stay out, because our prompt says so. Changing that means changing the prompt.
+- The trace records the switches (`harness_fixes`) and whether the staged fix changed the patch (`staged_changed_patch`).
+- **Still to check on Tillicum:** (a) `scripts/check_isolation.py`, one real image, no GPU: does the network flag work there
+  with our other flags? (b) the 12-task check. A failed isolation check stops every task at its start with an empty patch.
+- New run name part: `-hf` (harness fixes), e.g. `qwen35-9b-128k-v2.1env-pc-rs-ss-hf_none_s1_tillicum_<job>`.
