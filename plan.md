@@ -1408,15 +1408,25 @@ login node before any GPU job: it is free and uses the real agent library.
    - fewer but still many, or exact loops turning into near loops: add the harness rule, designed from the replay;
    - about the same: the seed idea is mostly wrong, and the harness rule is the main cure.
 
-**Before using the `loop` or `warn` rules:** move their text into the command output (report.md, "Loops, part 6").
+(Dropped: moving the `loop` rule's text into the command output. The replay shows a user message works better, part 8.)
 
 ## Update (Dec 21 2026, night): what the failure analysis changes (report.md, "Loops, part 7" and "Failure analysis")
 - **Order stays: the 100-task seed run goes first, with nothing else changed,** so it compares cleanly with 662057.
 - **Then fix the three harness gaps,** each behind a flag: keep one `/tmp` per task, submit staged and new source files, and
   submit the current diff after `RepeatedFormatError`. The `/tmp` fix changes what the model sees, so it gets its own
   comparison. The other two only change which patch is saved.
-- **Loop rule, if still needed after the seed run:** trigger at the second identical command and output, put the text in
-  the command output, and say what to do next (make the edit). Loops before the first edit are the ones to stop.
+- **Loop rule, if still needed after the seed run:** trigger at the second identical command and output. Compare a
+  user-message warning with removing the repeated steps from the history (report.md, "Loops, part 8"). Loops before the first edit are the ones to stop.
 - **Codebook for Wednesday:** the two-level table in report.md. Still to do: apply it to the 64k runs and update the
   LaTeX table.
 
+## Update (Dec 21 2026, late): seed check passed, 100-task run next
+- 668228 meets the pass rule: both flags on in every trace, exact loops 12 to 0 (ReAct) and 6 to 2 (ACM). **Next: the
+  100-task run, both arms, only the seed changed from 662057.** Decision rules as written above.
+- **Codebook after the final 3-seed 128k run:** keep the code definitions as they are and rerun `scripts/code_failures.py`
+  on the final runs, so the new table compares directly with this one. Read a sample by hand, and add a code only if a
+  new kind of failure shows up. Two people label the same sample for the kappa score.
+- **Idea to keep (user, Dec 21): post-train the model out of looping.** Our loops give natural training pairs: the same
+  history with a copied step (bad) and with a step that moves on (good). The point to train is the second copy. Only
+  worth it if the seed and a harness rule leave loops behind.
+- **Also worth keeping for the write-up:** loops start at 22k to 28k tokens, so a long context is not what triggers them.
