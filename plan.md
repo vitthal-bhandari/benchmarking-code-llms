@@ -1436,3 +1436,13 @@ login node before any GPU job: it is free and uses the real agent library.
   **Keep `PASS_REASONING=1` and `SEED_PER_STEP=1` as the new baseline.** A loop rule is now optional, not urgent.
 - **Next, in order:** score 668716 on Klone; build the harness fixes (user: after this run); then why ACM rarely compresses.
 - **One more harness fix to add:** cap the command output we save, so one runaway command cannot block a push.
+
+## Update (Dec 21 2026, scores in): above the paper, not matching it
+- Pass@1 is 61 (ReAct) and 63 (ACM), against the paper's 48.9 / 50.8 (report.md, "Scores for the seed run").
+- **Questions to add to the email to the ACM author (user sends it):** Is the model's past reasoning sent back at each
+  step? Is a fixed seed sent with every request? How often did runs loop or end without a patch? Did the containers have
+  internet access?
+- **Harness fixes, next:** one `/tmp` per task, submit staged and new files, submit after `RepeatedFormatError`, cap saved
+  output. **New decision for the user: turn off internet in the task containers?** It did not change the scores here, but
+  a model that can read the original pull request is a hole in any published number.
+- **More seeds are needed before any claim** against the paper or between the arms: one seed is about +/-9 points.

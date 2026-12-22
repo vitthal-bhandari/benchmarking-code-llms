@@ -1839,7 +1839,7 @@ context STOP (72%), ACM 38 of 56 (68%). With every other ending it is 20 of 57 a
 
 ### Loops, part 9: the per-step seed on 100 tasks (Dec 21 2026, job 668716)
 
-Same 100 tasks and settings as 662057; the only method change is a new seed at every step. Not scored yet.
+Same 100 tasks and settings as 662057; the only method change is a new seed at every step. Scores are in the next section.
 
 | 100 tasks per arm | ReAct 662057 | ReAct new seed | ACM 662057 | ACM new seed | paper (ReAct / ACM) |
 |---|---|---|---|---|---|
@@ -1865,3 +1865,46 @@ Same 100 tasks and settings as 662057; the only method change is a new seed at e
 - **A command can save a huge file.** In ReAct pylint-7080 a test script looped forever on `os.path.dirname('/')` and printed
   about 2.4 GB before it was stopped. The model saw a short version, but we saved all of it, twice, and GitHub refused the
   push. The saved text is now cut to 50,000 characters; full copies are on Tillicum in `../run_backups`.
+
+## Scores for the seed run, and a new gap with the paper (Dec 21 2026, 668716)
+
+All 200 tasks were graded, with no grading failures.
+
+| Pass@1, same 100 tasks | ReAct | ACM |
+|---|---|---|
+| 660082 (caching only) | 44 | 49 |
+| 662057 (+ past reasoning kept) | 51 | 48 |
+| **668716 (+ new seed every step)** | **61** (95% range 51 to 70) | **63** (53 to 72) |
+| paper, 500 tasks | 48.9 | 50.8 |
+
+- **The seed raises Pass@1.** Against 662057, ReAct gains 17 tasks and loses 7 (p = 0.06), ACM gains 19 and loses 4
+  (p = 0.003). Both fixes together, against 660082: ReAct +25 / -8 (p = 0.005), ACM +20 / -6 (p = 0.009).
+- **ReAct and ACM are tied:** 9 tasks only ACM solves, 7 only ReAct (p = 0.80). ACM used its context tool in 2 tasks, so
+  this says little about its memory.
+- **We are now about 12 points above the paper in both arms** (p about 0.03 each). So the match at 51 / 48 was partly luck:
+  our loops were pulling the score down to the paper's level. Calls and peak tokens are close; the score is not.
+
+**What does not explain the gap**
+- An easier sample: our 100 tasks match the full 500 in difficulty (within 1 point per level) and in repo mix.
+- Seeing the real fix in git: the history in the containers stops at the task's own commit.
+- Seeing it online: the containers do have internet access, and django-11433 reads the original pull request in several
+  runs, but it still fails in 668716. The only solved task that used web content in either arm is sphinx-8120, which
+  fetched the example project linked in the issue, not the fix.
+
+**What might explain it (not tested):** the paper's runs may have the two problems we just fixed. Our run without the fixes
+(44 / 49) is nearer to its numbers. A different prompt and tool set, or one lucky seed, are also possible.
+
+**Failures have moved from getting stuck to wrong patches** (same codebook as above):
+
+| failed tasks | ReAct 662057 | ReAct 668716 | ACM 662057 | ACM 668716 |
+|---|---|---|---|---|
+| No patch | 28 | **8** | 21 | **6** |
+| Wrong patch, nothing broken | 14 | 22 | 23 | 23 |
+| (wrong file / wrong logic / partial fix) | 5 / 6 / 3 | 5 / 13 / 4 | 8 / 12 / 3 | 6 / 13 / 4 |
+| Broke existing code | 7 | 9 | 8 | 8 |
+| **failed** | **49** | **39** | **52** | **37** |
+
+- Wrong or breaking patches are now 31 of 39 ReAct failures and 31 of 37 ACM failures.
+- Loops still hurt: tasks with a loop (wide measure) are solved 3 of 13 times in ReAct and 2 of 15 in ACM, against 58 of 87
+  and 61 of 85 without one.
+- When the model submits by itself it is right 58 of 81 times (ReAct) and 62 of 90 (ACM). Otherwise 3 of 19 and 1 of 10.
