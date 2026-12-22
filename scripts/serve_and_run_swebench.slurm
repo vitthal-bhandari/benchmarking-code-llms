@@ -240,7 +240,7 @@ fi
 # LOOP_REPLAY=1: resample the start of saved loops under different seeds, then stop (scripts/loop_replay.py)
 if [ -n "${LOOP_REPLAY:-}" ]; then
   source agent-venv/bin/activate
-  python scripts/loop_replay.py run --url "http://127.0.0.1:${PORT}" --model "$MODEL_NAME" --out "results/loop_replay/tillicum_${SLURM_JOB_ID:-local}"
+  python "${LOOP_REPLAY_SCRIPT:-scripts/loop_replay.py}" run --url "http://127.0.0.1:${PORT}" --model "$MODEL_NAME" --out "results/loop_replay/tillicum_${SLURM_JOB_ID:-local}"
   exit
 fi
 
@@ -312,6 +312,7 @@ if [ -n "${STEP_LIMIT:-}" ] || [ -n "${TASK_TIME_LIMIT:-}" ]; then
 fi
 
 echo ">>> [driver] Model: $AGENT_MODEL_NAME | Slice: $SLICE | Workers: $WORKERS | Temperature: ${TEMPERATURE:-model default} | Max_tokens: ${MAX_TOKENS:-model default (uncapped)} | Output: $OUTPUT_DIR"
+echo ">>> [driver] PASS_REASONING=${PASS_REASONING:-0} SEED=${SEED:-none} SEED_PER_STEP=${SEED_PER_STEP:-0} PREFIX_CACHE=${PREFIX_CACHE:-0}"
 (
   source agent-venv/bin/activate
   export MSWEA_COST_TRACKING='ignore_errors'

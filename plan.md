@@ -1383,4 +1383,66 @@ the loops left are exact copies of the whole step and almost never end.
 - **Precision.** 100 tasks and one seed give Pass@1 within about +/-9 points; claims need more seeds or the full 500
   (the stratified order is nested, so the sample can grow).
 - **Minor:** 1 to 2 tasks per run end in `RepeatedFormatError`; check what the model sent.
+- **Dec 21, scores in (report.md, "Loops, part 5"):** Pass@1 ReAct 44% to 51%, ACM 49% to 48% with the reasoning fix;
+  both at the paper's level (48.9 / 50.8), score change within noise. Solved tasks match the paper's peak tokens
+  (60k / 48k vs 59k / 46k). Tomorrow's step 1 is done; continue with the per-step seed (step 2).
+  Klone repo warning: `git gc` reports a bad tree object; likely scrubbed's 21-day deletion of old `.git` files. If it
+  blocks a push, re-clone. Consider keeping the Klone clone outside scrubbed.
 
+## Update (Dec 21 2026, evening): per-step seed and longer replay, built and ready to run
+Built, tested with stand-in libraries only (`agent-venv` is not on the Mac). Run `scripts/test_step_seed.py` on a Tillicum
+login node before any GPU job: it is free and uses the real agent library.
+- `SEED_PER_STEP=1`: seed = base seed x 1,000,000 + step number. Off by default. The trace records `seed` and `seed_per_step`.
+  The few ACM summary and recall calls keep the base seed.
+- `sbatch scripts/loop_replay.sh depth`: 12 ReAct and 12 ACM loops, resampled after 1, 2, 3, 5 and 10 copies, with and
+  without a warning. 3888 samples, about $0.15.
+
+**Runs, in order**
+1. Longer replay and the 12-task check (`configs/loop_check_12.txt`, both arms), at the same time.
+   The check passes if the trace shows `seed_per_step: true`, `pass_reasoning: true`, and clearly fewer than 12 of 12 ReAct
+   tasks loop. These tasks were picked because they looped, so some drop is expected from chance alone: the check is for
+   bugs, not for the size of the effect. (662057 on these 12: exact loops ReAct 12, ACM 6; solved 5 and 6.)
+2. 100 tasks, both arms, only the seed changed from 662057, about $3.
+   Primary measure: tasks with an exact or a near loop (662057: ReAct 42 + 7, ACM 33 + 8). Also calls, peak tokens, Pass@1.
+   - under 10 exact loops per arm: keep both fixes as the baseline, move on to why ACM rarely compresses;
+   - fewer but still many, or exact loops turning into near loops: add the harness rule, designed from the replay;
+   - about the same: the seed idea is mostly wrong, and the harness rule is the main cure.
+
+(Dropped: moving the `loop` rule's text into the command output. The replay shows a user message works better, part 8.)
+
+## Update (Dec 21 2026, night): what the failure analysis changes (report.md, "Loops, part 7" and "Failure analysis")
+- **Order stays: the 100-task seed run goes first, with nothing else changed,** so it compares cleanly with 662057.
+- **Then fix the three harness gaps,** each behind a flag: keep one `/tmp` per task, submit staged and new source files, and
+  submit the current diff after `RepeatedFormatError`. The `/tmp` fix changes what the model sees, so it gets its own
+  comparison. The other two only change which patch is saved.
+- **Loop rule, if still needed after the seed run:** trigger at the second identical command and output. Compare a
+  user-message warning with removing the repeated steps from the history (report.md, "Loops, part 8"). Loops before the first edit are the ones to stop.
+- **Codebook for Wednesday:** the two-level table in report.md. Still to do: apply it to the 64k runs and update the
+  LaTeX table.
+
+## Update (Dec 21 2026, late): seed check passed, 100-task run next
+- 668228 meets the pass rule: both flags on in every trace, exact loops 12 to 0 (ReAct) and 6 to 2 (ACM). **Next: the
+  100-task run, both arms, only the seed changed from 662057.** Decision rules as written above.
+- **Codebook after the final 3-seed 128k run:** keep the code definitions as they are and rerun `scripts/code_failures.py`
+  on the final runs, so the new table compares directly with this one. Read a sample by hand, and add a code only if a
+  new kind of failure shows up. Two people label the same sample for the kappa score.
+- **Idea to keep (user, Dec 21): post-train the model out of looping.** Our loops give natural training pairs: the same
+  history with a copied step (bad) and with a step that moves on (good). The point to train is the second copy. Only
+  worth it if the seed and a harness rule leave loops behind.
+- **Also worth keeping for the write-up:** loops start at 22k to 28k tokens, so a long context is not what triggers them.
+
+## Update (Dec 21 2026, end of day): the seed run is in (report.md, "Loops, part 9")
+- Exact loops 42 to 8 (ReAct) and 33 to 13 (ACM). ReAct meets the "under 10" rule; ACM is just above it.
+  **Keep `PASS_REASONING=1` and `SEED_PER_STEP=1` as the new baseline.** A loop rule is now optional, not urgent.
+- **Next, in order:** score 668716 on Klone; build the harness fixes (user: after this run); then why ACM rarely compresses.
+- **One more harness fix to add:** cap the command output we save, so one runaway command cannot block a push.
+
+## Update (Dec 21 2026, scores in): above the paper, not matching it
+- Pass@1 is 61 (ReAct) and 63 (ACM), against the paper's 48.9 / 50.8 (report.md, "Scores for the seed run").
+- **Questions to add to the email to the ACM author (user sends it):** Is the model's past reasoning sent back at each
+  step? Is a fixed seed sent with every request? How often did runs loop or end without a patch? Did the containers have
+  internet access?
+- **Harness fixes, next:** one `/tmp` per task, submit staged and new files, submit after `RepeatedFormatError`, cap saved
+  output. **New decision for the user: turn off internet in the task containers?** It did not change the scores here, but
+  a model that can read the original pull request is a hole in any published number.
+- **More seeds are needed before any claim** against the paper or between the arms: one seed is about +/-9 points.

@@ -1649,7 +1649,7 @@ Same as 660082 (128k, caching on, seed 1, stratified 100) except `PASS_REASONING
 
 - **The fix about halves the looping tasks** (72 to 42 for ReAct, 84 to 33 for ACM) and the model starts editing
   much earlier (step 16 instead of 42 to 77).
-- **Tasks that don't loop now look like the paper.** Tool calls: mean 97 / 82, median 58 for both arms, against the
+- **Tasks that don't loop now look like the paper** (corrected in part 6: this is an easier subset, not a match). Tool calls: mean 97 / 82, median 58 for both arms, against the
   paper's 74.7 / 77.6. Peak tokens: 55k / 49k against 59k / 46k. The remaining gap in the averages is almost all loops.
 - **The loops that remain are as bad as before:** 99.9% of repeats are exact copies of the whole step, the first repeat
   is already exact in 62 of 76 loops, and 67 of the 69 loops that reach 50 repeats last until the task ends. A looping
@@ -1669,7 +1669,7 @@ the first repeat (one copy of the step in the context) and 10 repeats in. 672 sa
 | no seed | **23%** (per task 0 to 63%) | **100%** |
 | no seed, presence_penalty 1.5 | 12% | 98% |
 
-- **Finding 4: the fixed seed is what starts most loops.** With `seed: 1` on every request, vLLM uses the same random
+- **Finding 4: the fixed seed is what starts most loops** (corrected in part 6: suspected, not shown). With `seed: 1` on every request, vLLM uses the same random
   numbers at every step. When the next step's context looks like the last one, those numbers pick the same tokens, so
   the first repeat is certain (100%). With fresh random numbers the model repeats only 23% of the time there.
 - **Finding 5: after a few copies, the model copies itself no matter what.** Ten repeats in, fresh samples copy 100% of
@@ -1681,5 +1681,230 @@ the first repeat (one copy of the step in the context) and 10 repeats in. 672 sa
   fresh random numbers; expect far fewer loops, but not zero, since 23% of first repeats still copy and later copies
   lock in. (2) Whatever is left needs the harness to step in early, at the first or second exact repeat, because by
   the tenth it is too late. Caveat: 12 tasks, one arm, and the cut points are ones where the run did loop.
-- This also means every seeded run we have (64k sweep, all 128k v2.1 runs) looped more than an unseeded one would.
+- If so, every seeded run we have (64k sweep, all 128k v2.1 runs) looped more than an unseeded one would. Not tested yet.
 
+### Loops, part 5: scores (Dec 21, Klone, all 400 graded, 0 infrastructure failures)
+
+| | ReAct before (660082) | ReAct with fix (662057) | ACM before | ACM with fix | paper ReAct / ACM |
+|---|---|---|---|---|---|
+| **Pass@1** | 44% | **51%** | 49% | **48%** | 48.9% / 50.8% |
+| solved, tasks without a loop | 20/28 (71%) | 37/58 (64%) | 10/16 (63%) | 40/67 (60%) | |
+| solved, tasks with a loop | 24/72 (33%) | 14/42 (33%) | 39/84 (46%) | 8/33 (24%) | |
+| solved, model called `submit_patch` | 40/62 | 41/64 | 42/80 | 41/73 | |
+| solved, harness saved the diff (context stop or step limit) | 4/37 | 10/35 | 7/19 | 7/25 | |
+| empty patch | 30 | 28 | 15 | 21 | |
+| solved tasks: tool calls / peak tokens, mean | 172 / 72k | 161 / 60k | 221 / 89k | 116 / 48k | 75 / 59k, 78 / 46k (all tasks) |
+
+- **Both arms now score at the paper's level** (51% and 48% against 48.9% and 50.8%). With 100 tasks and one seed the
+  margin is about +/-9 points, so "matches" is the honest claim, not "beats".
+- **The fix's score change is within noise.** ReAct: 17 tasks gained, 10 lost (net +7). ACM: 11 gained, 12 lost.
+  Tasks the fix took out of a loop were solved more often (ReAct 16 to 26 of 43, ACM 28 to 33 of 56).
+- **Solved tasks are close to the paper's averages** (a subset against their all-task mean, see part 6): peak tokens 60k / 48k against the paper's 59k / 46k. Tool calls
+  (161 / 116) are still above the paper's 75 / 78, mostly because of loops.
+- **A loop does not always mean failure.** About a third of looping ReAct tasks are still solved: some loops start
+  after the fix is written, and the harness saves the diff at the limit. This matters for the codebook: a loop is a cost
+  problem in those tasks and a failure in the rest.
+- **Empty patches are a large failure group** (21 to 30 tasks per run): the model submits, or runs out, without changing
+  any source file. Worth its own codebook category.
+- Gold-patch check of the sample passed earlier (100/100, Dec 19). The `gold_strat100.json` summary shows only the last
+  scoring slice, as with every `local-eval-reports` file; the per-task reports are the source of truth.
+
+### Loops, part 6: corrections, near loops, and a problem with our loop warning (Dec 21, no new runs)
+
+**Corrections to parts 3 to 5**
+- We match the paper on Pass@1 only. The close tool-call and peak-token figures are for tasks without a loop, or solved
+  tasks, which are easier than average. Over all 100 tasks we use 192 / 166 calls and 75k / 65k peak tokens, against the
+  paper's 74.7 / 77.6 and 59k / 46k.
+- The replay does not show that the fixed seed starts most loops. All its cut points are places where the seeded run
+  went on to loop, so seed 1 had to copy there. Only a new run with a changing seed can tell.
+
+**Near loops.** At the first repeat, unseeded samples copy the last step's command 26% of the time but its reasoning 71%
+of the time (136 of 192, word for word). So a changing seed may turn exact loops into near loops: the same thought with a
+slightly different command. `analyze_loop_copies.py` now counts both. A near loop is 5 or more steps in a row that each
+repeat the last command or the last reasoning, in a task with no exact loop.
+
+| tasks out of 100 | ReAct 660082 | ReAct 662057 | ACM 660082 | ACM 662057 |
+|---|---|---|---|---|
+| exact loop | 72 | 42 | 84 | 33 |
+| only a near loop | 1 | 7 | 1 | 8 |
+| neither | 27 | 51 | 15 | 59 |
+
+**A user message hides the model's past reasoning.** Qwen's template keeps reasoning only for turns after the newest user
+message (`loop.index0 > ns.last_query_index`). So one mid-run user message blanks all earlier thinking, even with
+`PASS_REASONING=1`. This hits:
+- our pre-registered `loop` and `warn` rules, which send their warning as a user message;
+- format-error messages: 13 ReAct and 18 ACM runs of 662057 had at least one message like this before the final STOP.
+
+This first suggested putting warnings inside the command output. The replay in part 8 shows the opposite works better.
+
+### Loops, part 7: how a loop starts (Dec 21, 662057, `scripts/analyze_loop_onset.py`)
+
+- **The thought repeats before the command does.** One step before the looped command first appears, the reasoning is
+  already a word-for-word copy of the previous step's in 41% of ReAct loops and 58% of ACM loops. At random steps of
+  tasks that never loop it is 5 to 6%. The likeness climbs over about five steps (ReAct median 0.46, 0.57, 0.66, 0.83,
+  0.89), so a loop builds up. It is not one unlucky step.
+- **The same command twice with the same output is an early warning.** From there, 42 of 72 cases in ReAct (58%) and 33 of
+  39 in ACM (85%) go on to 20 or more copies or to the end of the task.
+- **Loops start early,** at step 35 / 44 (median) with 22k / 28k tokens in context. A full context is not the trigger.
+- **The commands are mostly test or script runs** (51% / 45% of loops, against 34% / 27% of steps elsewhere). An empty
+  output is not the main trigger: 8 of 41 and 8 of 33.
+- This describes what comes before a loop. It does not prove that repeated reasoning causes it.
+
+## Failure analysis of 662057 and a two-level codebook (Dec 21 2026)
+
+`scripts/code_failures.py` gives each failed task a broad and a fine code, and records separately who ended the run. This
+is the split the advisor asked for: patch or no patch first, wrong fixes divided, model or harness submission apart.
+
+| failed tasks | ReAct | ACM | meaning |
+|---|---|---|---|
+| **No patch** | **28** | **21** | |
+| loop before edit | 23 | 19 | looped and never edited a file the real fix edits |
+| no edit | 2 | 1 | never edited such a file, no loop |
+| edit lost | 3 | 1 | edited it, but the change was gone at the end |
+| **Wrong patch, nothing broken** | **14** | **23** | |
+| wrong file | 5 | 8 | only touches files the real fix does not (checked first, may also break tests) |
+| wrong logic | 6 | 12 | right file, none of the issue's tests pass |
+| partial fix | 3 | 3 | right file, some of the issue's tests pass |
+| **Broke existing code** | **7** | **8** | |
+| broke, not fixed | 6 | 4 | an old test fails and the issue is not fixed |
+| fixed but broke | 1 | 4 | the issue's tests pass, an old test fails |
+| **failed** | **49** | **52** | |
+
+**Finding 1: almost every empty patch is a loop that started before the first edit** (23 of 28 and 19 of 21).
+
+| when the loop starts | ReAct solved | ACM solved |
+|---|---|---|
+| before the first edit to the right file | 2 of 28 | 1 of 25 |
+| after it | 16 of 26 | 10 of 19 |
+| no loop | 33 of 46 | 37 of 56 |
+
+The loop measure here is wider than in parts 1 to 6 (it adds A-B-A-B loops and repeated thoughts), so it counts 54 / 44
+tasks, not 42 / 33. Harder tasks may also loop more, so removing the loop would not solve all 53 early-loop tasks.
+
+**Finding 2: when the model stops by itself, it is usually right.** ReAct solves 31 of the 43 tasks it submits before the
+context STOP (72%), ACM 38 of 56 (68%). With every other ending it is 20 of 57 and 10 of 44.
+
+**Finding 3: three gaps in our own harness.**
+1. **`/tmp` is wiped between commands.** Each command is its own `apptainer exec --contain`, which gives it a fresh `/tmp`.
+   Docker, which SWE-bench images are made for, keeps it. The model notices: "The directory is getting removed between
+   commands. This is very strange" (sphinx-8120, which then loops for 212 steps). In 660082 and 662057 (both arms),
+   73 of 89 attempts to reuse a `/tmp` file within three steps failed this way. In 662057 it touches 9 ReAct and 11 ACM
+   tasks. Most lose a step or two, but it is behind three empty patches: ReAct sphinx-8120 and django-14311, and partly
+   ACM pylint-4551. All our Apptainer runs have it.
+2. **Staged changes are not submitted.** The harness runs a plain `git diff`, which skips files the model has `git add`ed
+   and new files. ReAct astropy-13398 finished a two-file patch, staged it and submitted an empty one. It happened in
+   655675 too.
+3. **Nothing is submitted after three replies with no tool call** (`RepeatedFormatError`). In 662057 all three such runs
+   hit the 8192-token reply limit. One of them, ACM sphinx-8120, had already edited the right file.
+
+### Loops, part 8: the per-step seed works on 12 tasks, and what breaks a loop (Dec 21, jobs 668227 and 668228)
+
+**12-task check (668228, both arms; only the seed changed from 662057).** Not scored yet.
+
+| same 12 tasks | ReAct 662057 | ReAct new seed | ACM 662057 | ACM new seed |
+|---|---|---|---|---|
+| tasks with an exact loop | 12 | 0 | 6 | 2 |
+| tasks with any loop (wide measure) | 12 | 2 | 6 | 2 |
+| steps per task | 373 | 78 | 196 | 118 |
+| empty patches | 7 | 1 | 3 | 0 |
+
+- These tasks were picked because ReAct looped on them, so part of the ReAct drop is chance. They were not picked on ACM.
+- Loops can still happen. ACM django-10973 writes "I'm stuck in a loop. Let me think about this differently", then runs
+  the same command 24 times, and later another one 288 times.
+
+**Longer replay (668227, 24 loops, 3888 samples, 0 errors).** Share of samples that run the same command again:
+
+| copies already in the history | 1 | 2 | 3 | 5 | 10 |
+|---|---|---|---|---|---|
+| ReAct, no change | 20% | 58% | 85% | 93% | 98% |
+| ReAct, warning in the command output | 15% | 39% | 53% | 59% | 55% |
+| ReAct, warning as a user message | | 12% | | 27% | 21% |
+| ReAct, repeated output replaced by a pointer | | 41% | | 82% | 96% |
+| ACM, no change | 18% | 64% | 81% | 86% | 88% |
+| ACM, warning in the command output | 18% | 50% | 57% | 57% | 53% |
+| ACM, warning as a user message | | 4% | | 12% | 11% |
+| ACM, repeated output replaced by a pointer | | 52% | | 82% | 87% |
+
+- **The replay can be trusted:** with seed 1 it gives exactly the step the real run took in 22 of 24 samples per arm. The
+  first summary showed 67% because it compared with the first copy of the step, whose reasoning can differ from the
+  later ones. The scoring is fixed and `summary.txt` can be rebuilt with `report`.
+- **A loop locks in between the second and third copy.** After one copy the model repeats about 1 time in 5, after three
+  more than 4 times in 5. So a rule should act at the second copy.
+- **A warning as a user message works best,** the opposite of what part 6 suggested. Such a message also hides all earlier
+  reasoning, which removes the text being copied. That may be why it works, but this test cannot separate the two. The
+  cost is that the model loses its past thinking on the task.
+- **Removing the repeated steps from the history** should do about as well (the 1-copy column) and keeps the reasoning.
+- **Pointers alone, half of our existing `loop` rule, barely help** once there are 5 copies.
+- This measures only the next step, not whether the task is then solved.
+
+### Loops, part 9: the per-step seed on 100 tasks (Dec 21 2026, job 668716)
+
+Same 100 tasks and settings as 662057; the only method change is a new seed at every step. Scores are in the next section.
+
+| 100 tasks per arm | ReAct 662057 | ReAct new seed | ACM 662057 | ACM new seed | paper (ReAct / ACM) |
+|---|---|---|---|---|---|
+| tasks with an exact loop | 42 | **8** | 33 | **13** | |
+| only a near loop | 7 | 3 | 8 | 2 | |
+| calls per task, mean | 192 | **89** | 165 | **84** | 74.7 / 77.6 |
+| calls per task, median | 129 | 69 | 77 | 63 | |
+| peak tokens, mean | 75k | **56k** | 65k | **51k** | 59k / 46k |
+| empty patches | 28 | **8** | 21 | **6** | |
+| submitted by the model before the context STOP | 43 | 81 | 56 | 90 | |
+| hit the 500-step limit | 16 | 0 | 14 | 0 | |
+| ACM used its context tool | | | 2 | 2 | |
+
+- **The fixed seed was the main remaining cause of loops.** This is the direct test that part 6 said was missing. Compared
+  task by task, about 37 ReAct tasks stopped looping and 3 started; for ACM about 25 and 5 (exact McNemar p < 0.001 for
+  both). One run cannot give that drop by luck.
+- **Exact loops did not turn into near loops.** Those fell too, so the worry in part 6 did not come true.
+- **Calls and peak tokens over all 100 tasks are now close to the paper** (calls 19% and 8% higher, peak 5% lower and 10%
+  higher). Before, this held only for the easier tasks.
+- **Loops that remain are still long.** 6 of 8 ReAct loops of 50+ repeats run to the end, 8 of 11 in ACM. Looping tasks hold
+  17% / 34% of all steps. They now start later, at step 81 / 113 (median) instead of 35 to 45.
+- **ACM still almost never compresses** (2 of 100 tasks), so its lower peak does not come from its memory tool.
+- **A command can save a huge file.** In ReAct pylint-7080 a test script looped forever on `os.path.dirname('/')` and printed
+  about 2.4 GB before it was stopped. The model saw a short version, but we saved all of it, twice, and GitHub refused the
+  push. The saved text is now cut to 50,000 characters; full copies are on Tillicum in `../run_backups`.
+
+## Scores for the seed run, and a new gap with the paper (Dec 21 2026, 668716)
+
+All 200 tasks were graded, with no grading failures.
+
+| Pass@1, same 100 tasks | ReAct | ACM |
+|---|---|---|
+| 660082 (caching only) | 44 | 49 |
+| 662057 (+ past reasoning kept) | 51 | 48 |
+| **668716 (+ new seed every step)** | **61** (95% range 51 to 70) | **63** (53 to 72) |
+| paper, 500 tasks | 48.9 | 50.8 |
+
+- **The seed raises Pass@1.** Against 662057, ReAct gains 17 tasks and loses 7 (p = 0.06), ACM gains 19 and loses 4
+  (p = 0.003). Both fixes together, against 660082: ReAct +25 / -8 (p = 0.005), ACM +20 / -6 (p = 0.009).
+- **ReAct and ACM are tied:** 9 tasks only ACM solves, 7 only ReAct (p = 0.80). ACM used its context tool in 2 tasks, so
+  this says little about its memory.
+- **We are now about 12 points above the paper in both arms** (p about 0.03 each). So the match at 51 / 48 was partly luck:
+  our loops were pulling the score down to the paper's level. Calls and peak tokens are close; the score is not.
+
+**What does not explain the gap**
+- An easier sample: our 100 tasks match the full 500 in difficulty (within 1 point per level) and in repo mix.
+- Seeing the real fix in git: the history in the containers stops at the task's own commit.
+- Seeing it online: the containers do have internet access, and django-11433 reads the original pull request in several
+  runs, but it still fails in 668716. The only solved task that used web content in either arm is sphinx-8120, which
+  fetched the example project linked in the issue, not the fix.
+
+**What might explain it (not tested):** the paper's runs may have the two problems we just fixed. Our run without the fixes
+(44 / 49) is nearer to its numbers. A different prompt and tool set, or one lucky seed, are also possible.
+
+**Failures have moved from getting stuck to wrong patches** (same codebook as above):
+
+| failed tasks | ReAct 662057 | ReAct 668716 | ACM 662057 | ACM 668716 |
+|---|---|---|---|---|
+| No patch | 28 | **8** | 21 | **6** |
+| Wrong patch, nothing broken | 14 | 22 | 23 | 23 |
+| (wrong file / wrong logic / partial fix) | 5 / 6 / 3 | 5 / 13 / 4 | 8 / 12 / 3 | 6 / 13 / 4 |
+| Broke existing code | 7 | 9 | 8 | 8 |
+| **failed** | **49** | **39** | **52** | **37** |
+
+- Wrong or breaking patches are now 31 of 39 ReAct failures and 31 of 37 ACM failures.
+- Loops still hurt: tasks with a loop (wide measure) are solved 3 of 13 times in ReAct and 2 of 15 in ACM, against 58 of 87
+  and 61 of 85 without one.
+- When the model submits by itself it is right 58 of 81 times (ReAct) and 62 of 90 (ACM). Otherwise 3 of 19 and 1 of 10.
