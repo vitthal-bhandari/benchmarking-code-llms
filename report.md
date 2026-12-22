@@ -1908,3 +1908,32 @@ All 200 tasks were graded, with no grading failures.
 - Loops still hurt: tasks with a loop (wide measure) are solved 3 of 13 times in ReAct and 2 of 15 in ACM, against 58 of 87
   and 61 of 85 without one.
 - When the model submits by itself it is right 58 of 81 times (ReAct) and 62 of 90 (ACM). Otherwise 3 of 19 and 1 of 10.
+
+## 12-task check of the harness fixes (Dec 22 2026, job 675367)
+All five fixes on (`NO_INTERNET`, `KEEP_TMP`, `SUBMIT_STAGED`, `SALVAGE_FORMAT`, `SAVE_OUTPUT_CAP=200000`), seed 1, both arms,
+the 12 tasks in `configs/loop_check_12.txt`. 28 minutes, not scored. The internet block works on Tillicum with our other
+container flags, on the login node and on the GPU node.
+
+**The fixes do what they should**
+- 24 of 24 tasks finished, and each passed the internet, localhost and `/tmp` checks before it started.
+- **Internet:** django-11433 (ACM) tried to read the original pull request 7 times and got nothing back each time.
+  In 668716 it could read it. Piped through `head`, a blocked `curl -s` looks to the model like an empty page, not an error.
+- **`/tmp`:** no lost files. In the earlier 12-task run (668228) 5 of 24 tasks lost files there.
+- **Submission fixes and output cap:** never needed in these 24 runs, so only the tests have exercised them.
+
+**What to watch in the 100-task runs**
+
+| same 12 tasks, seed 1 | ReAct 668228 | ReAct 668716 | ReAct 675367 (fixes) | ACM 668228 | ACM 668716 | ACM 675367 (fixes) |
+|---|---|---|---|---|---|---|
+| tasks with an exact loop | 0 | 1 | 2 | 2 | 0 | 3 |
+| empty patches | 1 | 0 | 3 | 0 | 0 | 0 |
+| steps, mean | 77 | 78 | 84 | 117 | 79 | 89 |
+| peak tokens, mean | 48k | 53k | 69k | 57k | 46k | 66k |
+
+- Loops (5 of 24 against 3 of 48, p = 0.11) and empty patches (3 of 24 against 1 of 48, p = 0.10) are higher, but could be
+  chance: these tasks were picked because they loop, and 668228 and 668716 already differ a lot with identical settings
+  (django-10973 in ACM: 356 steps and 27). None of the looping commands uses `/tmp` or the internet.
+- The 3 empty patches are the model's own doing. django-11885 ran `git stash` and submitted without `git stash pop`, so its
+  edit stayed in the stash. django-11999 and django-12125 never edited the source.
+- **A loop our exact measure misses:** django-11999 wrote 43 near-identical scripts in a row (`test_django_partialmethod7.py`
+  to `...49.py`), changing only the number, until the context was full.
