@@ -1937,3 +1937,147 @@ container flags, on the login node and on the GPU node.
   edit stayed in the stash. django-11999 and django-12125 never edited the source.
 - **A loop our exact measure misses:** django-11999 wrote 43 near-identical scripts in a row (`test_django_partialmethod7.py`
   to `...49.py`), changing only the number, until the context was full.
+
+## Three seeds with all harness fixes (Dec 22 2026, jobs 676150, 676151, 676152)
+Seeds 1, 2 and 3, ReAct and ACM, the 100 tasks, 128k, all fixes on. 600 of 600 tasks finished, and every one passed the
+internet and `/tmp` checks. Seeds 1 and 2 took about 2.3 h each. Seed 3 took 3.7 h, with about 10 s
+per step against about 6 s and a normal number of steps, so probably a slower machine (g009). About 8.4 GPU-hours, $7.6. Pass@1 is at the end of this section.
+
+| 100 tasks per run | ReAct 668716 (before) | ReAct s1 | s2 | s3 | **ReAct mean** | ACM 668716 (before) | ACM s1 | s2 | s3 | **ACM mean** | paper (ReAct / ACM) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| tasks with an exact loop | 8 | 21 | 12 | 10 | **14** | 13 | 9 | 9 | 14 | **11** | |
+| empty patches | 8 | 12 | 9 | 4 | **8** | 6 | 4 | 7 | 7 | **6** | |
+| calls, mean | 89 | 99 | 101 | 92 | **97** | 84 | 83 | 81 | 90 | **85** | 74.7 / 77.6 |
+| peak tokens, mean | 56k | 61k | 56k | 56k | **58k** | 51k | 52k | 53k | 56k | **53k** | 59k / 46k |
+| tasks that used the context tool | | | | | | 2 | 0 | 0 | 0 | **0** | |
+
+**Do the fixes cause more loops? No clear sign.** Both arms together: 75 of 600 (12.5%) with the fixes, 21 of 200 (10.5%) before.
+ReAct seed 1 alone is up (21 against 8, paired p = 0.015), but ACM seed 1 went the other way (9 against 13), and ReAct seeds 2
+and 3 are at 12 and 10. So there is no reason to turn the fixes off.
+
+**ACM never used its context tool in 300 tasks.** The tools were `bash` and `submit_patch` only. In these runs the ACM arm is
+ReAct with a longer prompt and two unused tools, so a gap between the arms cannot come from context management.
+- **The paper does not show this for its Qwen3.5-9B.** It reports tool use only on BrowseComp-Plus (Fig. 4): untrained Qwen3.5-9B
+  calls `manage_context` 2.1 times and `query_memory` 0.6 times per question. GPT-5.5 makes 0.1 and 0.0 calls, so near-zero use is
+  reported there, but for another model. For SWE-bench it reports no tool use. Its lower ACM peak (46k against 59k) suggests that its
+  model compresses there, but does not prove it: our ACM peak is also lower (53k against 58k) with no compression at all.
+- **Low context pressure is only part of the reason.** 138 of 300 ACM runs went above 46k tokens and 37 filled the context up to the
+  95% stop (25 with a loop, 12 without), and none called the tool. The paper's ReAct peak on BrowseComp-Plus is 63k, close to our
+  58k, and there the model does call it.
+- **The model never considers it.** `manage_context` appears in the model's own text in 0 steps. Four runs mention the context limit,
+  all after the stop message.
+- Not tested, but possible: coding against web search, our bash-only tools against the paper's three, and the paper's SWE prompt,
+  which is not printed.
+
+**Loops now explain most of what is left**
+- Tasks without a loop take 77 steps (ReAct) and 75 (ACM). That is close to the paper's calls but not a match, because tasks
+  without loops are easier. The paper's averages cover all tasks.
+- 29 of the 43 empty patches are in tasks with a loop. 6 more are django-13513 in all six runs (also empty in both 668716 runs):
+  the model reads the code, decides that the fix is already there and submits nothing.
+- The loops gather in a few tasks: 42 of the 100 tasks loop at least once in six runs. sympy-19040 and pytest-6197 loop in five
+  of six, sympy-12419 in four.
+
+**What each fix did**
+- **`/tmp`:** in the approximate count, tasks with lost files fell from 20 (ReAct) and 17 (ACM) of 100 to 3 of 600.
+- **Salvage after invalid replies:** used 5 times; 4 of them now have a patch that used to be thrown away.
+- **Submitting staged changes:** changed one patch (django-17087, ACM seed 2). **Output cap:** cut 4 outputs, all in requests-6028.
+- **Internet:** 34 of 600 task runs ran a command that can need it, mostly `pip install`, which prints a clear error when it fails.
+- **One loop comes from the block itself:** requests-6028 (ReAct seed 2) repeated the same `curl -sL ... | head` of the Python docs
+  440 times, until the step limit. A blocked `curl -s` prints no error, so the model saw an empty page and kept trying.
+
+**Pass@1 (Klone, 600 of 600 graded)**
+
+| Pass@1, same 100 tasks | s1 | s2 | s3 | **mean of 3** | 95% range | 668716 (before the fixes, s1) | paper |
+|---|---|---|---|---|---|---|---|
+| ReAct | 53 | 59 | 61 | **57.7** | 49 to 66 | 61 | 48.9 |
+| ACM | 63 | 59 | 62 | **61.3** | 53 to 70 | 63 | 50.8 |
+
+The range comes from resampling the 100 tasks. Three patches (sympy-20438 and astropy-14598 twice) ran past the 30-minute test
+limit and count as not solved. No other run solved those two tasks either.
+
+- **The harness fixes did not clearly change the score.** The old run minus the new mean is +3.3 for ReAct (-3 to +10) and +1.7
+  for ACM (-4 to +7). So the high score of 668716 did not depend on internet access.
+- **We are still above the paper:** about 9 points for ReAct (borderline, the range starts at 49.0) and 10 for ACM. We do
+  not know why. It could be the task sample (100 of 500) or settings the paper does not state.
+- **ReAct and ACM are tied:** ACM is 3.7 points higher (-1 to +8). Seed 1 alone gives 10 points (p = 0.04), seeds 2 and 3 give
+  0 and 1. ACM never used its tool, so the gap says nothing about memory.
+- **What a loop costs:** runs with an exact loop are solved 21 of 75 times (28%), the others 336 of 525 (64%). Part of that is
+  that hard tasks loop more. On the 42 tasks that looped in some runs but not in all, the same task is solved 32% of the time
+  with a loop and 57% without (25 points, 14 to 37). This is not proof of cause, as a run that is going badly may also loop more.
+  With 75 loops in 600 runs, removing them all would add about 3 points by this estimate.
+- **Rescued patches:** none of the 4 salvaged patches solves its task. The one patch changed by the staging fix (django-17087) does.
+- **The tasks split in three:** 41 are solved in all six runs, 23 in none, 36 in some. The 23 make up 138 of the 243 failures.
+
+**Failure codes, six runs together (243 failures; ReAct 127, ACM 116)**
+
+| broad code | fine code | ReAct | ACM | all |
+|---|---|---|---|---|
+| **no patch** | | 25 | 18 | **43 (18%)** |
+| | loop_before_edit | 15 | 12 | 27 |
+| | no_edit | 6 | 3 | 9 |
+| | edit_lost | 4 | 3 | 7 |
+| **wrong patch** | | 69 | 75 | **144 (59%)** |
+| | wrong_logic | 42 | 38 | 80 |
+| | wrong_file | 15 | 25 | 40 |
+| | partial_fix | 12 | 12 | 24 |
+| **broke existing code** | | 33 | 23 | **56 (23%)** |
+| | broke_not_fixed | 21 | 17 | 38 |
+| | fixed_but_broke | 12 | 6 | 18 |
+
+Most failures are now a wrong idea of the fix, in a patch the model submitted by itself. That points to the model more than the harness.
+
+**How close are we to the paper? (3 seeds, 95% range from resampling the 100 tasks; the paper's own error is not known)**
+
+| | ReAct ours | paper | inside our range? | ACM ours | paper | inside our range? |
+|---|---|---|---|---|---|---|
+| Pass@1 | 57.7 (49.0 to 66.3) | 48.9 | just outside | 61.3 (53.0 to 69.7) | 50.8 | no |
+| tool calls | 98 (86 to 111) | 74.7 | no | 86 (76 to 95) | 77.6 | yes |
+| peak tokens | 58k (52k to 63k) | 59k | yes | 53k (48k to 59k) | 46k | no |
+
+Two of six numbers match. So the replication is not done. Known differences are listed in the next section.
+
+## Why our ACM arm never compresses: harness check against the ACM repo (Dec 23 2026)
+
+Read at commit `f06f90e` (MIT). The newer commit `4d5dd69` (Dec 23) changes only LICENSE and README. Its new licence shuts out Anthropic
+but says independent users may work with their own chosen tools. We stay on `f06f90e`. The repo still has no SWE-bench code.
+
+| part | ACM (repo or paper) | ours | same? |
+|---|---|---|---|
+| memory instructions, 4 strategy bullets, context window line | repo text for web search | same text, search words changed to code words | yes |
+| `manage_context`, `query_memory` descriptions | App. B.2 | same | yes |
+| token marker on the latest tool result | yes | yes | yes |
+| how compression works, STOP at 95% | yes | yes | yes |
+| **task prompt** | web search: no rule about which tool to call. SWE-bench: not published | mini-swe-agent's: "Your response MUST include AT LEAST ONE bash tool call" | **no** |
+| **tools** | `execute_bash`, `str_replace_editor`, `submit_patch` | `bash`, `submit_patch` | **no** |
+| **sampling** | client sends none and the model has no `generation_config.json`, so probably vLLM's temperature 1.0, top_p 1.0 | 0.6, 0.95 | **probably no** |
+| output limit per reply | 16,384 tokens | 8,192 | no |
+
+- **The bash rule works against the memory tool.** It comes from mini-swe-agent, where bash is the only tool. A reply that only calls
+  `manage_context` breaks a rule marked CRITICAL. In the three ACM seeds the model made 25,385 bash calls, 281 `submit_patch` calls
+  (which the prompt asks for by name) and 0 memory calls. Our earlier audit missed this rule.
+- **Only the text asks for bash, not the code.** Our parser accepts a reply that only calls `manage_context` (tested). The wording is in
+  two lines of the task prompt and three lines of the error message the model gets after an invalid reply.
+- **This is a likely cause, not a proven one.** The rule was also there in older runs where the tool was used in 6 of 297 and 2 of
+  100 tasks, so it does not fully block it. It needs a test.
+- **Room for compression to help:** ACM runs that stay below 64k tokens are solved 165 of 223 times (74%), those above 64k 19 of 77
+  (25%). 29 of the 32 ACM loops are above 64k. Harder tasks are also longer, so compression can win back only part of that gap.
+
+**Seed spread (mean ± standard deviation over 3 seeds)**
+
+| | ReAct | ACM | ACM minus ReAct, per seed |
+|---|---|---|---|
+| Pass@1 | 57.7 ± 4.2 | 61.3 ± 2.1 | +10, 0, +1 (3.7 ± 5.5) |
+| tool calls | 98.3 ± 5.0 | 85.5 ± 4.4 | -16.0, -20.2, -2.2 |
+| peak tokens (k) | 57.6 ± 3.0 | 53.4 ± 2.1 | -9.6, -3.1, +0.1 |
+
+Tables: mean ± standard deviation over seeds, named in the caption. Comparing arms or the paper: 95% bootstrap range over tasks. The
+standard deviation shows luck between seeds only. The bootstrap shows luck in which 100 tasks we drew. All three ReAct seeds are above
+the paper's 48.9 (by 4, 10 and 12), but they share the same 100 tasks, so an easy sample would lift all three together.
+
+**Built for this (Dec 23, off by default, same for both arms, not run on a GPU yet)**
+- `ANY_TOOL_RULE=1` changes those five lines from "bash tool call" to "tool call". Nothing else in the prompt changes.
+- `EDIT_TOOL=1` adds `str_replace_editor` with the paper's schema (`scripts/edit_tool.py`). The paper does not publish its code, so the
+  behaviour follows the public tool of the same name. `scripts/test_edit_tool.py`: 43 checks pass locally with stand-ins for the model
+  and the container.
+- The failure coder would have counted five editor calls in a row as a loop, as it only kept the tool's name. Fixed in `analyze_v21.py`.
+- Another small difference: our commands stop after 60 seconds, the paper's after 300. 30 of the 600 runs hit that limit (58 commands).

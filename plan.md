@@ -1497,3 +1497,29 @@ needed. Loops, empty patches and peak tokens are a little higher than before the
 **Next: seeds 1, 2 and 3 on the 100 tasks, ReAct + ACM, all fixes on.** Then compare seed 1 with 668716 per task: loops, empty
 patches, peak tokens, Pass@1. If loops are clearly up, turn `KEEP_TMP` and `NO_INTERNET` off one at a time.
 Later: count loops where only a file name or number changes (django-11999), and patches left in `git stash`.
+
+**Three seeds done (jobs 676150, 676151, 676152, Dec 22):** loops 14 (ReAct) and 11 (ACM) of 100, empty patches 8 and 6, no clear
+sign that the fixes add loops (report.md). **Keep all five fixes on.** ACM used its context tool in 0 of 300 tasks.
+- **Pass@1, mean of 3 seeds:** ReAct 57.7, ACM 61.3 (paper 48.9 / 50.8; before the fixes 61 / 63). Tied, and above the paper.
+- **Next, after the advisor meeting:** one seed of summarize and mask with the same settings. At 128k a typical task peaks at about
+  44k tokens, so memory hardly matters there. Ask the advisor whether the memory comparison should move to a smaller window.
+- **To decide:** tell the model in the prompt that there is no internet. One loop of 440 steps came from a silent `curl -s`.
+  This changes the prompt, so it moves us away from the paper's setup.
+- **Ask the authors:** how often does untrained Qwen3.5-9B call `manage_context` and `query_memory` per SWE-bench task (Fig. 4 has
+  only BrowseComp-Plus)? What is the SWE system prompt? How many tasks and trials?
+- **Priority (user, Dec 22):** loops, and a faithful copy of the paper's ReAct and untrained ACM. The internet block is only a
+  safeguard, not expected to change scores.
+- **Next step for the replication (Dec 23), built and tested locally, not run yet.** ACM on the 14 tasks that passed 64k tokens in
+  all three seeds (`configs/verified_long_14.txt`). There the old prompt gave 0 `manage_context` calls in 42 runs.
+  1. **T1:** `ANY_TOOL_RULE=1`. The prompt asks for "at least one tool call" instead of "at least one bash tool call".
+  2. **T2:** T1 plus `EDIT_TOOL=1`, the paper's `str_replace_editor`. It needs T1, as a reply that only edits breaks the old rule too.
+  Watch `manage_context` use first, then calls, peak tokens and loops. Then one seed of ReAct and ACM on the 100 with what we keep.
+- **Temperature stays at 0.6 (Dec 23, follows the user's doubt about changing it again).** We have already moved it from the default 1.0 (July) to 0 (July,
+  August) to 0.6 (October). 0.6 is Qwen's own setting for precise coding, and all 128k seeds use it. The ACM repo's web search code
+  sends no temperature, but its SWE-bench setting is not published. Change it only if the authors tell us their value.
+- **After the replication, a separate arm "ACM+" (never mixed with the faithful one):** (a) marker as a share of the window, e.g. "62k of
+  131k, 47%"; (b) name moments to compress (bug found, fix verified, same command repeated); (c) one worked example; (d) a harness
+  reminder at 50% and 70%, counted apart from the model's own calls; (e) compress when a loop starts, which joins the loop work;
+  (f) summary must keep edited files, test results and failed ideas. Last: training, as in the paper (50.8 to 53.0).
+- **Ask the authors too:** sampling settings for SWE-bench, and whether their prompt tells the model which tool to call.
+- **New codebook:** yes, but only after the replication setup is fixed, so it is built once on the final runs.
