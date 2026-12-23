@@ -44,7 +44,8 @@ from minisweagent.utils.serialize import recursive_merge
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from testbed_env import activate_testbed, check_flags, isolate, probe  # noqa: E402
-from memory_agent import MemoryAgent, build_system_addendum, patch_instance_template_v21  # noqa: E402
+from memory_agent import (ANY_TOOL_RULE, MemoryAgent, build_system_addendum, patch_instance_template_v21,  # noqa: E402
+                          patch_tool_rule)
 
 # Counterfactual replay (docs/preregistration_flaws.md): REPLAY_MANIFEST is a JSON file
 # {"src_run": "runs/<A1 run>", "entries": {instance_id: {"step": k, "rule": r, "flaw": f}}}.
@@ -213,6 +214,9 @@ def main():
         # submit_patch replaces swebench.yaml's three-step patch.txt submission
         config["agent"]["instance_template"] = patch_instance_template_v21(
             config["agent"].get("instance_template", ""))
+    if ANY_TOOL_RULE:
+        config["agent"]["instance_template"], config["model"]["format_error_template"] = patch_tool_rule(
+            config["agent"].get("instance_template", ""), config["model"].get("format_error_template", ""))
 
     mem_cfg = {
         "memory_policy": args.memory_policy,
