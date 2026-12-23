@@ -2057,7 +2057,8 @@ but says independent users may work with their own chosen tools. We stay on `f06
   (which the prompt asks for by name) and 0 memory calls. Our earlier audit missed this rule.
 - **Only the text asks for bash, not the code.** Our parser accepts a reply that only calls `manage_context` (tested). The wording is in
   two lines of the task prompt and three lines of the error message the model gets after an invalid reply.
-- **This is a likely cause, not a proven one.** The rule was also there in older runs where the tool was used in 6 of 297 and 2 of
+- **Tested later the same day: it is not enough.** Changing the wording gave 0 calls again (next section).
+- **What we thought before the test: a likely cause, not a proven one.** The rule was also there in older runs where the tool was used in 6 of 297 and 2 of
   100 tasks, so it does not fully block it. It needs a test.
 - **Room for compression to help:** ACM runs that stay below 64k tokens are solved 165 of 223 times (74%), those above 64k 19 of 77
   (25%). 29 of the 32 ACM loops are above 64k. Harder tasks are also longer, so compression can win back only part of that gap.
@@ -2081,3 +2082,57 @@ the paper's 48.9 (by 4, 10 and 12), but they share the same 100 tasks, so an eas
   and the container.
 - The failure coder would have counted five editor calls in a row as a loop, as it only kept the tool's name. Fixed in `analyze_v21.py`.
 - Another small difference: our commands stop after 60 seconds, the paper's after 300. 30 of the 600 runs hit that limit (58 commands).
+
+## Test: neutral tool rule and file editor, 14 long tasks (Dec 23 2026, jobs 680117 and 680118)
+
+ACM, seed 1, the 14 tasks that passed 64k tokens in all three earlier seeds. T1 changes only the prompt rule. T2 also adds the paper's
+file editor. All 28 runs finished, switches and isolation correct. About 1 GPU-hour, $1. Not scored: 14 tasks cannot show a difference.
+
+| 14 tasks | old s1 | old s2 | old s3 | T1 (rule) | T2 (rule + editor) |
+|---|---|---|---|---|---|
+| **`manage_context` calls** | 0 | 0 | 0 | **0** | **0** |
+| tasks with an exact loop | 4 | 4 | 6 | 5 | 5 |
+| tool calls, mean | 165 | 148 | 156 | 122 | 112 |
+| peak tokens, mean | 100k | 100k | 99k | 86k | 82k |
+| reached the 95% stop | 4 | 8 | 6 | 5 | 5 |
+| empty patches | 1 | 3 | 4 | 1 | 3 |
+
+- **The bash wording is not what stops compression.** 0 of 28 runs called the tool, so the true rate is probably below about 11%.
+  20 of the 28 went past 64k tokens and 10 reached the 95% stop.
+- **The zero is not a delivery bug.** The real prompts hold the memory text and tools (845 tokens more than ReAct in the old runs), and
+  the marker (13 to 14 extra tokens on 98% of steps). The model never mentions context, tokens or compression in its own text.
+- **It does pick up a new tool when it is useful for the task.** All 14 T2 tasks used the editor without being told to: 172 views and 58
+  edits, 51 of them successful. Bash edits of the repo fell from 149 to 86. So the model reads its tool list. It does not see a reason
+  to manage its context.
+- **Loops do not change:** 14 of 42 before (33%), 5 of 14 in both tests (36%). All of them are repeated bash commands, none is an editor call.
+- **Fewer calls and tokens may be chance.** We chose these tasks because they were long before, so they tend to be shorter in a new run.
+
+## Replication run with the neutral rule and the file editor (Dec 23 2026, job 680340)
+
+Seed 1, the same 100 tasks, ReAct and ACM, both new switches on. All 200 tasks finished with the right switches and isolation, and
+all 200 were graded on Klone with 0 infrastructure failures. "Before" is the mean of the three seeds with the harness fixes but without the two switches.
+
+| mean of 100 tasks | ReAct before | ReAct now | paper ReAct | ACM before | ACM now | paper ACM |
+|---|---|---|---|---|---|---|
+| Pass@1 | 57.7 | **67** | 48.9 | 61.3 | **58** | 50.8 |
+| tool calls | 98.3 | **85** | 74.7 | 85.5 | **84** | 77.6 |
+| peak tokens | 57.6k | **58k** | 59k | 53.4k | **59k** | 46k |
+| `manage_context` calls | - | - | | 0 | **0** | not reported for SWE-bench |
+| tasks with an exact loop | 14.3 | **12** | | 10.7 | **16** | |
+| empty patches | 8.3 | **6** | | 6.0 | **8** | |
+
+- **ReAct scores 67, which is 18 points above the paper** (95% range over tasks 57 to 76) and 9 above our earlier seeds (3 to 16). ACM scores
+  58, which is 7 above the paper (48 to 68) and 3 below our earlier seeds (10 below to 3 above).
+- **ReAct now leads ACM by 9 points** (2 to 16; 12 tasks solved only by ReAct, 3 only by ACM). The three earlier seeds had ACM ahead by 3.7.
+  ACM never uses its memory tools, so this swing says how much one seed can move, or that the unused memory text costs ACM something. One
+  seed cannot tell which.
+- **Long tasks are still the weak spot:** below 64k tokens 98 of 129 runs are solved (76%), above it 27 of 71 (38%).
+- **ReAct moved closer to the paper on calls:** 13 fewer calls per task than before (95% range over tasks 3 to 24 fewer). It is one seed,
+  so this can still be partly chance.
+- **ACM did not move closer.** Calls are the same and peak tokens are 6k higher (2k to 11k), which is further from the paper's 46k. It still
+  never compresses, so it has no way to get below ReAct. ACM and ReAct now have the same calls and peak.
+- **The switches do not change loops:** 28 of 200 tasks now (14%) against 75 of 600 before (12.5%). All 28 are repeated bash commands. 27 of the
+  28 happen in tasks that pass 64k tokens.
+- **The editor is used on its own:** 1,142 calls in ReAct and 1,036 in ACM, mostly views, and 95% of the edits work.
+- One ReAct task (`sympy-12419`) ran out of context at 125k tokens and submitted nothing.
+

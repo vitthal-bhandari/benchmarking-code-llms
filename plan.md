@@ -1006,6 +1006,7 @@ Docker Hub: no SIF prefetch on dumpling (disk); with `DOCKER_*` in `.env`, two
 concurrent 99-instance runs make ~200 manifest pulls per ~16 h, inside the 200/6 h limit.
 
 ### TODO: trim the repo (noted Nov 19)
+_Done Dec 23, see "Repo cleanup" at the end of this file._
 A fresh clone is 593 MB / 19,191 files and took minutes on Klone's scratch filesystem.
 95% of the files are trajectories (`runs/*/*.traj.json`, `raw_messages.json`,
 `memory_trace.json`: 11,945) and per-instance eval logs (`logs/apptainer_eval/`: 6,327).
@@ -1509,11 +1510,13 @@ sign that the fixes add loops (report.md). **Keep all five fixes on.** ACM used 
   only BrowseComp-Plus)? What is the SWE system prompt? How many tasks and trials?
 - **Priority (user, Dec 22):** loops, and a faithful copy of the paper's ReAct and untrained ACM. The internet block is only a
   safeguard, not expected to change scores.
-- **Next step for the replication (Dec 23), built and tested locally, not run yet.** ACM on the 14 tasks that passed 64k tokens in
-  all three seeds (`configs/verified_long_14.txt`). There the old prompt gave 0 `manage_context` calls in 42 runs.
-  1. **T1:** `ANY_TOOL_RULE=1`. The prompt asks for "at least one tool call" instead of "at least one bash tool call".
-  2. **T2:** T1 plus `EDIT_TOOL=1`, the paper's `str_replace_editor`. It needs T1, as a reply that only edits breaks the old rule too.
-  Watch `manage_context` use first, then calls, peak tokens and loops. Then one seed of ReAct and ACM on the 100 with what we keep.
+- **Done (Dec 23): T1 (neutral tool rule) and T2 (plus file editor) on 14 long tasks.** Both gave 0 `manage_context` calls and the same
+  share of loops. **Keep both switches on**, as they are closer to the paper and showed no harm.
+- **Replication run finished (Dec 23, Tillicum job 680340):** one seed of ReAct and ACM on the 100 tasks with both switches. Pass@1 is
+  67 for ReAct (paper 48.9) and 58 for ACM (paper 50.8). `manage_context` calls are still 0. See report.md.
+- **Pinned for the next work day (user, Dec 23), belongs to "ACM+":** a quick probe for compression. Take saved contexts from the 14 tasks (about half full, nearly full, and
+  inside a loop) and ask only for the next step under each prompt idea below. Count how often it calls `manage_context`. No containers.
+  Then run only the ideas that work on full tasks. Limit: the saved history was written without compression, which may hold the rate down.
 - **Temperature stays at 0.6 (Dec 23, follows the user's doubt about changing it again).** We have already moved it from the default 1.0 (July) to 0 (July,
   August) to 0.6 (October). 0.6 is Qwen's own setting for precise coding, and all 128k seeds use it. The ACM repo's web search code
   sends no temperature, but its SWE-bench setting is not published. Change it only if the authors tell us their value.
@@ -1523,3 +1526,19 @@ sign that the fixes add loops (report.md). **Keep all five fixes on.** ACM used 
   (f) summary must keep edited files, test results and failed ideas. Last: training, as in the paper (50.8 to 53.0).
 - **Ask the authors too:** sampling settings for SWE-bench, and whether their prompt tells the model which tool to call.
 - **New codebook:** yes, but only after the replication setup is fixed, so it is built once on the final runs.
+
+## Repo cleanup (Dec 23 2026)
+
+A clone used to download about 1,010 MB, and 835 MB of it was trajectories. Git stores each file separately, so it misses that the files of one run repeat
+each other. One 100-task run is about 170 MB loose, 10 MB in git and 3 to 4 MB as one zip.
+
+- **Stay in the repo:** the 10 runs of the current setup (676150, 676151, 676152, 680117, 680118, 680340) with their scores and job logs. Their
+  trajectories are one zip per run. New runs are committed the same way by `scripts/commit_run.sh`.
+- **Zipped out:** every older run with real results, one archive per run with its scores, plus the old job logs. They go on the GitHub release
+  `run-archive`. `scripts/fetch_run.sh <run>` brings one back to its old place. `archive/MANIFEST.tsv` lists them with checksums.
+- **Dropped from the repo:** smoke tests and aborted runs. They were small, so one archive (`small-and-aborted-runs`) keeps them just in case.
+- **History:** deleting files does not shrink a clone, so old commits have to be rewritten without these files. Now
+  43 MB, all 378 commits keep author, date, message and code, but their ids change and GitHub's "Verified" marks are lost. All four branches were force-pushed.
+- **Done Dec 23:** scores of 680340 pushed, 80 of 80 archives uploaded and checked, full old history saved as `archive/full-history-20261223.bundle`
+  (on the Mac only, 952 MB), history rewritten and force-pushed. **Left:** replace the git data on Klone and Tillicum. Never push from a clone made before
+  this, or the old history comes back. Commit ids from before Dec 23 only exist in the backup.

@@ -96,6 +96,17 @@ paper/                       results section, tables, figure
 report.md                    findings log, including the ones that did not work
 plan.md                      running decision log
 logs/                        Slurm output, kept in git since cluster scratch is purged
+runs/                        the runs of the current setup, trajectories zipped per run
+archive/MANIFEST.tsv         older runs, stored as files on the `run-archive` release
+```
+
+## Runs and trajectories
+
+```bash
+python3 scripts/traj.py unpack                    # unzip the trajectories of the runs in this repo
+bash scripts/fetch_run.sh                         # list the older runs
+bash scripts/fetch_run.sh qwen35-9b_acm_353104    # bring one back to runs/ and logs/
+bash scripts/commit_run.sh runs/<run>             # zip and commit a new run
 ```
 
 ## Notes
