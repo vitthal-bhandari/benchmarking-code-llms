@@ -23,7 +23,9 @@ import concurrent.futures
 import json
 import logging
 import os
+import shutil
 import sys
+import tempfile
 import traceback
 from pathlib import Path
 
@@ -41,7 +43,7 @@ from minisweagent.run.benchmarks.swebench import (
 from minisweagent.utils.serialize import recursive_merge
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from testbed_env import activate_testbed, check_flags, probe  # noqa: E402
+from testbed_env import activate_testbed, check_flags, isolate, probe  # noqa: E402
 from memory_agent import MemoryAgent, build_system_addendum, patch_instance_template_v21  # noqa: E402
 
 # Counterfactual replay (docs/preregistration_flaws.md): REPLAY_MANIFEST is a JSON file
@@ -50,6 +52,9 @@ from memory_agent import MemoryAgent, build_system_addendum, patch_instance_temp
 REPLAY = json.loads(Path(os.environ["REPLAY_MANIFEST"]).read_text()) if os.environ.get("REPLAY_MANIFEST") else None
 # TESTBED_ENV=1: run agent commands in the task's testbed conda env (scripts/testbed_env.py).
 FIX_ENV = os.environ.get("TESTBED_ENV") == "1"
+# NO_INTERNET=1: no network inside the task container. KEEP_TMP=1: one /tmp per task (scripts/testbed_env.py).
+NO_INTERNET = os.environ.get("NO_INTERNET") == "1"
+KEEP_TMP = os.environ.get("KEEP_TMP") == "1"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("run_memory")
@@ -89,6 +94,7 @@ def process_instance(instance: dict, output_dir: Path, config: dict, mem_cfg: di
     agent = None
     exit_status = result = None
     extra_info = {}
+    tmp_dir = None
     try:
         env = local_sif_env(config, instance)
         if FIX_ENV:
@@ -106,6 +112,10 @@ def process_instance(instance: dict, output_dir: Path, config: dict, mem_cfg: di
                 cfg["rules"] = e["rule"]
         if cfg.get("rules") == "manifest":
             cfg["rules"] = ""
+        if NO_INTERNET or KEEP_TMP:   # last, so nothing above needs the network
+            tmp_dir = tempfile.mkdtemp(prefix="swe_agent_tmp_") if KEEP_TMP else None
+            env_probe["isolation"] = isolate(env, NO_INTERNET, tmp_dir)   # raises if it does not hold
+            (inst_dir / "env_probe.json").write_text(json.dumps(env_probe, indent=1))
         agent = MemoryAgent(model, env, **cfg, **config.get("agent", {}))
         info = agent.run(task)
         exit_status, result = info.get("exit_status"), info.get("submission")
@@ -120,6 +130,8 @@ def process_instance(instance: dict, output_dir: Path, config: dict, mem_cfg: di
                 {"info": {"exit_status": exit_status, "submission": result, **extra_info}, "instance_id": iid},
             )
         update_preds_file(output_dir / "preds.json", iid, model.config.model_name, result or "")
+        if tmp_dir:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
     log.info(f"[{iid}] done: {exit_status}")
     return iid
 
