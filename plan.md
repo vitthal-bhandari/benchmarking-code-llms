@@ -1491,3 +1491,9 @@ pass. They use a stand-in for mini-swe-agent, so rerun the file on Tillicum with
 - **Still to check on Tillicum:** (a) `scripts/check_isolation.py`, one real image, no GPU: does the network flag work there
   with our other flags? (b) the 12-task check. A failed isolation check stops every task at its start with an empty patch.
 - New run name part: `-hf` (harness fixes), e.g. `qwen35-9b-128k-v2.1env-pc-rs-ss-hf_none_s1_tillicum_<job>`.
+
+**12-task check done (job 675367, Dec 22):** isolation and `/tmp` hold in 24 of 24 tasks; the submission fixes were not
+needed. Loops, empty patches and peak tokens are a little higher than before the fixes, possibly by chance (report.md).
+**Next: seeds 1, 2 and 3 on the 100 tasks, ReAct + ACM, all fixes on.** Then compare seed 1 with 668716 per task: loops, empty
+patches, peak tokens, Pass@1. If loops are clearly up, turn `KEEP_TMP` and `NO_INTERNET` off one at a time.
+Later: count loops where only a file name or number changes (django-11999), and patches left in `git stash`.
