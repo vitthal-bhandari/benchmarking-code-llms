@@ -1497,3 +1497,12 @@ needed. Loops, empty patches and peak tokens are a little higher than before the
 **Next: seeds 1, 2 and 3 on the 100 tasks, ReAct + ACM, all fixes on.** Then compare seed 1 with 668716 per task: loops, empty
 patches, peak tokens, Pass@1. If loops are clearly up, turn `KEEP_TMP` and `NO_INTERNET` off one at a time.
 Later: count loops where only a file name or number changes (django-11999), and patches left in `git stash`.
+
+**Three seeds done (jobs 676150, 676151, 676152, Dec 22):** loops 14 (ReAct) and 11 (ACM) of 100, empty patches 8 and 6, no clear
+sign that the fixes add loops (report.md). **Keep all five fixes on.** ACM used its context tool in 0 of 300 tasks.
+- **Pass@1, mean of 3 seeds:** ReAct 57.7, ACM 61.3 (paper 48.9 / 50.8; before the fixes 61 / 63). Tied, and above the paper.
+- **Next, after the advisor meeting:** one seed of summarize and mask with the same settings. At 128k a typical task peaks at about
+  44k tokens, so memory hardly matters there. Ask the advisor whether the memory comparison should move to a smaller window.
+- **To decide:** tell the model in the prompt that there is no internet. One loop of 440 steps came from a silent `curl -s`.
+  This changes the prompt, so it moves us away from the paper's setup.
+- **Ask the authors:** how often does untrained ACM use its tool?
