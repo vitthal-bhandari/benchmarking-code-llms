@@ -54,6 +54,17 @@ def same_region(ph, gh, slack=15):
     return False
 
 
+def editor_cmd(arguments):
+    """One line per editor call: only edits match WRITE, and two calls are equal only if all their arguments are."""
+    try:
+        a = json.loads(arguments or "{}")
+    except Exception:
+        a = {}
+    kind = a.get("command")
+    name = "str_replace_editor" if kind in ("create", "str_replace", "insert") else "editor"
+    return f"{name} {kind} #{hashlib.md5(str(arguments).encode()).hexdigest()[:8]} {a.get('path')}"
+
+
 def steps_of(msgs):
     steps, cur = [], None
     for x in msgs:
@@ -61,6 +72,9 @@ def steps_of(msgs):
             cmd = None
             for tc in x.get("tool_calls") or []:
                 fn = tc.get("function", {})
+                if fn.get("name") == "str_replace_editor":
+                    cmd = editor_cmd(fn.get("arguments"))
+                    continue
                 if fn.get("name") not in (None, "bash"):
                     cmd = f"<{fn.get('name')}>"
                     continue

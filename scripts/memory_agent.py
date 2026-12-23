@@ -44,6 +44,8 @@ from minisweagent.agents.default import DefaultAgent
 from minisweagent.exceptions import FormatError
 from minisweagent.models.utils.actions_toolcall import BASH_TOOL
 
+from edit_tool import EDIT_TOOL, EDIT_TOOL_NAME, EditTool
+
 # PASS_REASONING=1: show the model its own earlier reasoning again. Qwen3.5's chat template keeps the
 # reasoning of every assistant turn after the task message, but it reads it from the field `reasoning`,
 # and vLLM 0.21 copies only that field (chat_utils: message.get("reasoning")). litellm hands back
@@ -69,6 +71,14 @@ SEED_PER_STEP = os.environ.get("SEED_PER_STEP", "0") == "1"
 SUBMIT_STAGED = os.environ.get("SUBMIT_STAGED", "0") == "1"
 SALVAGE_FORMAT = os.environ.get("SALVAGE_FORMAT", "0") == "1"
 SAVE_OUTPUT_CAP = int(os.environ.get("SAVE_OUTPUT_CAP") or 0)
+
+# Two steps towards the ACM paper's setup (report.md, Dec 23). Both off by default, both apply to every arm.
+# ANY_TOOL_RULE=1: mini-swe-agent's prompt demands "AT LEAST ONE bash tool call" in every reply, so a reply that only
+#   calls manage_context breaks it. The rule becomes "at least one tool call" (patch_tool_rule).
+# EDIT_TOOL=1: add the paper's file editing tool, str_replace_editor (scripts/edit_tool.py). Needs ANY_TOOL_RULE=1,
+#   because a reply that only edits a file would break the old rule too.
+ANY_TOOL_RULE = os.environ.get("ANY_TOOL_RULE", "0") == "1"
+USE_EDIT_TOOL = os.environ.get("EDIT_TOOL", "0") == "1"
 
 
 def drop_binary_files(diff: str) -> str:
@@ -490,6 +500,33 @@ def patch_instance_template_v21(template: str) -> str:
         raise ValueError("v2.1: could not find the '## Submission' section in instance_template")
     return new
 
+
+# ANY_TOOL_RULE: every place where mini-swe-agent 2.4.6 asks for bash by name. (old, new)
+_RULE_PROMPT = [
+    ("Provide one or more bash tool calls to execute", "Provide one or more tool calls to execute"),
+    ("Your response MUST include AT LEAST ONE bash tool call.", "Your response MUST include AT LEAST ONE tool call."),
+]
+_RULE_ERROR = [
+    ("finish with exactly one bash tool call", "finish with exactly one tool call"),
+    ("Every response needs to use the 'bash' tool at least once to execute commands.",
+     "Every response needs to use at least one of your tools."),
+    ("Call the bash tool with your command as the argument:",
+     "For example, to run a command, call the bash tool with your command as the argument:"),
+]
+
+
+def patch_tool_rule(instance_template: str, format_error_template: str) -> tuple[str, str]:
+    """ANY_TOOL_RULE: ask for a tool call, not for a bash call. Stops if mini-swe-agent's wording has changed."""
+    out = []
+    for text, pairs in ((instance_template, _RULE_PROMPT), (format_error_template, _RULE_ERROR)):
+        for old, new in pairs:
+            if text.count(old) != 1:
+                raise ValueError(f"ANY_TOOL_RULE: expected this line once in mini-swe-agent's prompt: {old!r}")
+            text = text.replace(old, new)
+        out.append(text)
+    return out[0], out[1]
+
+
 # Tool schemas exactly as the paper prints them (App. B.2), "investigation" -> "task".
 MANAGE_CONTEXT_TOOL_V2 = {
     "type": "function",
@@ -586,7 +623,9 @@ def _install_memory_tools(model, mem_tools=None):
                         args = json.loads(tc.function.arguments or "{}")
                     except Exception:
                         args = {}
-                    actions.append({"command": tc.function.name, "tool_call_id": tc.id,
+                    # the editor's arguments go into the command text, so logs and loop checks tell its calls apart
+                    cmd = tc.function.name + (" " + json.dumps(args) if tc.function.name == EDIT_TOOL_NAME else "")
+                    actions.append({"command": cmd, "tool_call_id": tc.id,
                                     "mem_tool": tc.function.name, "mem_args": args})
                 else:
                     actions += parse_toolcall_actions(
@@ -650,7 +689,11 @@ class MemoryAgent(DefaultAgent):
         self.memory_policy = memory_policy
         # extra tools beyond bash, in the order the model sees them
         self._extra_tools = ((list(self._mem_tools) if self.is_acm else [])
+                             + ([EDIT_TOOL] if USE_EDIT_TOOL else [])
                              + ([SUBMIT_PATCH_TOOL] if self.v21 else []))
+        assert not USE_EDIT_TOOL or (ANY_TOOL_RULE and self.v21), "EDIT_TOOL=1 needs ANY_TOOL_RULE=1 and harness v2.1"
+        self._edit_tool = EditTool(env)
+        self._edit_ops = Counter()        # EDIT_TOOL: "<subcommand> ok" / "<subcommand> error"
         self._base_seed = (getattr(model.config, "model_kwargs", {}) or {}).get("seed")
         assert not SEED_PER_STEP or self._base_seed is not None, "SEED_PER_STEP=1 needs SEED"
         # the wrapper's _query is where reasoning is passed back and the step seed is set
@@ -1177,6 +1220,8 @@ class MemoryAgent(DefaultAgent):
                     outputs.append(self._obs(RULE_GATE, 1))
                     continue
                 self._submit_diff("submit_patch")
+            elif tool == EDIT_TOOL_NAME:
+                outputs.append(self._rule_post(action, self._exec_edit(action)))
             elif not self.is_acm:
                 outputs.append(self._exec_bash(action))
             elif tool == "manage_context" or cmd == "manage_context":
@@ -1211,6 +1256,12 @@ class MemoryAgent(DefaultAgent):
             self._submit_diff("sentinel")
         return self._rule_post(action, out)   # without rules: only bookkeeping, output unchanged
 
+    def _exec_edit(self, action: dict) -> dict:
+        args = action.get("mem_args") or {}
+        out = self._edit_tool.run(args)
+        self._edit_ops[f"{args.get('command')} {'ok' if out['returncode'] == 0 else 'error'}"] += 1
+        return out
+
     # ── harness rules (RULE_NAMES) and replay ───────────────────────────
     def _active(self, rule: str) -> bool:
         return rule in self.rules and self.n_calls >= self.rule_from
@@ -1219,6 +1270,13 @@ class MemoryAgent(DefaultAgent):
         """Remember the last source edit and the last test run (for the gate rule)."""
         step = self.n_calls if step is None else step
         cmd = action.get("command") or ""
+        if action.get("mem_tool") == EDIT_TOOL_NAME:
+            args = action.get("mem_args") or {}
+            path = str(args.get("path"))
+            if (args.get("command") != "view" and not out.get("returncode") and path.startswith("/testbed/")
+                    and not _TEST_FILE_RE.search(path)):
+                self._last_write = step
+            return out
         if _WRITE_RE.search(cmd) and "/tmp/" not in cmd and not _TEST_FILE_RE.search(cmd.split(">")[-1][:200]):
             self._last_write = step
         if _TEST_RUN_RE.search(cmd):
@@ -1290,10 +1348,11 @@ class MemoryAgent(DefaultAgent):
                 step += 1
                 pending = []
                 for a in (m.get("extra") or {}).get("actions") or []:
-                    if a.get("mem_tool"):
+                    if a.get("mem_tool") and a["mem_tool"] != EDIT_TOOL_NAME:
                         continue
                     try:
-                        got = self.env.execute({"command": a.get("command") or ""})
+                        got = (self._edit_tool.run(a.get("mem_args") or {}) if a.get("mem_tool")
+                               else self.env.execute({"command": a.get("command") or ""}))
                     except Exception as e:  # noqa: BLE001  (a Submitted here would be a bad onset)
                         got = {"output": f"<replay: {type(e).__name__}>", "returncode": -1}
                     n_cmd += 1
@@ -1493,6 +1552,9 @@ class MemoryAgent(DefaultAgent):
             "harness_fixes": {"no_internet": os.environ.get("NO_INTERNET") == "1",
                               "keep_tmp": os.environ.get("KEEP_TMP") == "1", "submit_staged": SUBMIT_STAGED,
                               "salvage_format": SALVAGE_FORMAT, "save_output_cap": SAVE_OUTPUT_CAP},
+            "any_tool_rule": ANY_TOOL_RULE,
+            "edit_tool": USE_EDIT_TOOL,
+            "edit_ops": dict(self._edit_ops),
             "base_commit": self._base_commit,
             "plain_diff_chars": self._plain_diff_chars,
             "staged_changed_patch": self._staged_changed_patch,

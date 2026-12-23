@@ -314,6 +314,7 @@ fi
 echo ">>> [driver] Model: $AGENT_MODEL_NAME | Slice: $SLICE | Workers: $WORKERS | Temperature: ${TEMPERATURE:-model default} | Max_tokens: ${MAX_TOKENS:-model default (uncapped)} | Output: $OUTPUT_DIR"
 echo ">>> [driver] PASS_REASONING=${PASS_REASONING:-0} SEED=${SEED:-none} SEED_PER_STEP=${SEED_PER_STEP:-0} PREFIX_CACHE=${PREFIX_CACHE:-0}"
 echo ">>> [driver] NO_INTERNET=${NO_INTERNET:-0} KEEP_TMP=${KEEP_TMP:-0} SUBMIT_STAGED=${SUBMIT_STAGED:-0} SALVAGE_FORMAT=${SALVAGE_FORMAT:-0} SAVE_OUTPUT_CAP=${SAVE_OUTPUT_CAP:-0}"
+echo ">>> [driver] ANY_TOOL_RULE=${ANY_TOOL_RULE:-0} EDIT_TOOL=${EDIT_TOOL:-0}"
 (
   source agent-venv/bin/activate
   export MSWEA_COST_TRACKING='ignore_errors'
