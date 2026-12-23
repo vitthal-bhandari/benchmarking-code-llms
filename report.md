@@ -1937,3 +1937,81 @@ container flags, on the login node and on the GPU node.
   edit stayed in the stash. django-11999 and django-12125 never edited the source.
 - **A loop our exact measure misses:** django-11999 wrote 43 near-identical scripts in a row (`test_django_partialmethod7.py`
   to `...49.py`), changing only the number, until the context was full.
+
+## Three seeds with all harness fixes (Dec 22 2026, jobs 676150, 676151, 676152)
+Seeds 1, 2 and 3, ReAct and ACM, the 100 tasks, 128k, all fixes on. 600 of 600 tasks finished, and every one passed the
+internet and `/tmp` checks. Seeds 1 and 2 took about 2.3 h each. Seed 3 took 3.7 h, with about 10 s
+per step against about 6 s and a normal number of steps, so probably a slower machine (g009). About 8.4 GPU-hours, $7.6. Pass@1 is at the end of this section.
+
+| 100 tasks per run | ReAct 668716 (before) | ReAct s1 | s2 | s3 | **ReAct mean** | ACM 668716 (before) | ACM s1 | s2 | s3 | **ACM mean** | paper (ReAct / ACM) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| tasks with an exact loop | 8 | 21 | 12 | 10 | **14** | 13 | 9 | 9 | 14 | **11** | |
+| empty patches | 8 | 12 | 9 | 4 | **8** | 6 | 4 | 7 | 7 | **6** | |
+| calls, mean | 89 | 99 | 101 | 92 | **97** | 84 | 83 | 81 | 90 | **85** | 74.7 / 77.6 |
+| peak tokens, mean | 56k | 61k | 56k | 56k | **58k** | 51k | 52k | 53k | 56k | **53k** | 59k / 46k |
+| tasks that used the context tool | | | | | | 2 | 0 | 0 | 0 | **0** | |
+
+**Do the fixes cause more loops? No clear sign.** Both arms together: 75 of 600 (12.5%) with the fixes, 21 of 200 (10.5%) before.
+ReAct seed 1 alone is up (21 against 8, paired p = 0.015), but ACM seed 1 went the other way (9 against 13), and ReAct seeds 2
+and 3 are at 12 and 10. So there is no reason to turn the fixes off.
+
+**ACM never used its context tool in 300 tasks.** With the loops gone, a typical task peaks at about 44k tokens, so the model
+probably sees no need. In these runs the ACM arm is ReAct with a longer prompt and one unused tool, so a gap between the arms cannot
+come from context management. The paper's untrained ACM peaks at 46k against 59k for ReAct, so there the model may use the tool.
+That is a question for the authors.
+
+**Loops now explain most of what is left**
+- Tasks without a loop take 77 steps (ReAct) and 75 (ACM), about the same as the paper's calls. The extra calls come from loops.
+- 29 of the 43 empty patches are in tasks with a loop. 6 more are django-13513 in all six runs (also empty in both 668716 runs):
+  the model reads the code, decides that the fix is already there and submits nothing.
+- The loops gather in a few tasks: 42 of the 100 tasks loop at least once in six runs. sympy-19040 and pytest-6197 loop in five
+  of six, sympy-12419 in four.
+
+**What each fix did**
+- **`/tmp`:** in the approximate count, tasks with lost files fell from 20 (ReAct) and 17 (ACM) of 100 to 3 of 600.
+- **Salvage after invalid replies:** used 5 times; 4 of them now have a patch that used to be thrown away.
+- **Submitting staged changes:** changed one patch (django-17087, ACM seed 2). **Output cap:** cut 4 outputs, all in requests-6028.
+- **Internet:** 34 of 600 task runs ran a command that can need it, mostly `pip install`, which prints a clear error when it fails.
+- **One loop comes from the block itself:** requests-6028 (ReAct seed 2) repeated the same `curl -sL ... | head` of the Python docs
+  440 times, until the step limit. A blocked `curl -s` prints no error, so the model saw an empty page and kept trying.
+
+**Pass@1 (Klone, 600 of 600 graded)**
+
+| Pass@1, same 100 tasks | s1 | s2 | s3 | **mean of 3** | 95% range | 668716 (before the fixes, s1) | paper |
+|---|---|---|---|---|---|---|---|
+| ReAct | 53 | 59 | 61 | **57.7** | 49 to 66 | 61 | 48.9 |
+| ACM | 63 | 59 | 62 | **61.3** | 53 to 70 | 63 | 50.8 |
+
+The range comes from resampling the 100 tasks. Three patches (sympy-20438 and astropy-14598 twice) ran past the 30-minute test
+limit and count as not solved. No other run solved those two tasks either.
+
+- **The harness fixes did not clearly change the score.** The old run minus the new mean is +3.3 for ReAct (-3 to +10) and +1.7
+  for ACM (-4 to +7). So the high score of 668716 did not depend on internet access.
+- **We are still above the paper:** about 9 points for ReAct (borderline, the range starts at 49.0) and 10 for ACM. We do
+  not know why. It could be the task sample (100 of 500) or settings the paper does not state.
+- **ReAct and ACM are tied:** ACM is 3.7 points higher (-1 to +8). Seed 1 alone gives 10 points (p = 0.04), seeds 2 and 3 give
+  0 and 1. ACM never used its tool, so the gap says nothing about memory.
+- **What a loop costs:** runs with an exact loop are solved 21 of 75 times (28%), the others 336 of 525 (64%). Part of that is
+  that hard tasks loop more. On the 42 tasks that looped in some runs but not in all, the same task is solved 32% of the time
+  with a loop and 57% without (25 points, 14 to 37). This is not proof of cause, as a run that is going badly may also loop more.
+  With 75 loops in 600 runs, removing them all would add about 3 points by this estimate.
+- **Rescued patches:** none of the 4 salvaged patches solves its task. The one patch changed by the staging fix (django-17087) does.
+- **The tasks split in three:** 41 are solved in all six runs, 23 in none, 36 in some. The 23 make up 138 of the 243 failures.
+
+**Failure codes, six runs together (243 failures; ReAct 127, ACM 116)**
+
+| broad code | fine code | ReAct | ACM | all |
+|---|---|---|---|---|
+| **no patch** | | 25 | 18 | **43 (18%)** |
+| | loop_before_edit | 15 | 12 | 27 |
+| | no_edit | 6 | 3 | 9 |
+| | edit_lost | 4 | 3 | 7 |
+| **wrong patch** | | 69 | 75 | **144 (59%)** |
+| | wrong_logic | 42 | 38 | 80 |
+| | wrong_file | 15 | 25 | 40 |
+| | partial_fix | 12 | 12 | 24 |
+| **broke existing code** | | 33 | 23 | **56 (23%)** |
+| | broke_not_fixed | 21 | 17 | 38 |
+| | fixed_but_broke | 12 | 6 | 18 |
+
+Most failures are now a wrong idea of the fix, in a patch the model submitted by itself. That points to the model more than the harness.
