@@ -1542,3 +1542,19 @@ each other. One 100-task run is about 170 MB loose, 10 MB in git and 3 to 4 MB a
 - **Done Dec 23:** scores of 680340 pushed, 80 of 80 archives uploaded and checked, full old history saved as `archive/full-history-20261223.bundle`
   (on the Mac only, 952 MB), history rewritten and force-pushed. **Left:** replace the git data on Klone and Tillicum. Never push from a clone made before
   this, or the old history comes back. Commit ids from before Dec 23 only exist in the backup.
+
+## 64k comparison before the probe (decided Dec 27 2026)
+0. **Harness frozen as in 680340.** Reply limit stays 8,192 and command limit 60 s: they matter in 0.1% of replies and 5% of tasks, and a longer
+   reply limit would cost 8k of a 64k budget (report.md, Dec 27). Only addition: `SALVAGE_CONTEXT`.
+1. Tillicum: `python scripts/test_64k.py` in agent-venv, then `bash scripts/run_64k.sh smoke` (summarize and mask, 4 long tasks).
+   Pass = both arms finish 4 tasks, summaries go from about 54k to well under half, outputs hidden, no switch off (`scripts/check_run.py`).
+2. **All three seeds at once (Dec 27), so 64k is run only once:** `for s in 1 2 3; do bash scripts/run_64k.sh full $s; done`. Four arms x 100 tasks x
+   3 seeds = 1,200 runs in 6 jobs of two arms (same CPU load as 680340). Estimate 2 to 4 h per job, 12 to 24 GPU-hours, $11 to $22; limit 8 h per
+   job, $43. Basis: 128k task times cut at 54k, and summarize / mask taking 1.8 to 2 times as long as ReAct in the old 64k runs.
+3. Score all 12 on Klone. These become the fixed 64k baselines: a later idea (ACM+) is one new arm with the same settings, not a rerun.
+4. Compression probe on contexts from these runs, where compression is actually needed.
+
+Question it answers: does any memory method beat plain ReAct when the budget is tight? At most about 14 points are at stake.
+
+Candidate RQs, not decided: (1) how much of agent failure comes from the harness, with loops as the case study; (2) when does context management
+help a coding agent, by budget; (3) will a small model manage its own context, and what makes it do so (prompt, harness trigger, training)?

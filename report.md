@@ -2123,9 +2123,15 @@ all 200 were graded on Klone with 0 infrastructure failures. "Before" is the mea
 
 - **ReAct scores 67, which is 18 points above the paper** (95% range over tasks 57 to 76) and 9 above our earlier seeds (3 to 16). ACM scores
   58, which is 7 above the paper (48 to 68) and 3 below our earlier seeds (10 below to 3 above).
-- **ReAct now leads ACM by 9 points** (2 to 16; 12 tasks solved only by ReAct, 3 only by ACM). The three earlier seeds had ACM ahead by 3.7.
-  ACM never uses its memory tools, so this swing says how much one seed can move, or that the unused memory text costs ACM something. One
-  seed cannot tell which.
+- **ReAct leads ACM by 9 points in this run, but not over all runs.** From how often each task flips between our six earlier runs, one
+  score moves by about 3 points (SD) by luck, and a gap between two single runs by about 4. The ACM minus ReAct gaps so far are +10, 0, +1
+  and -9. Over all four runs per arm, ReAct is at 60.0 (52 to 68) and ACM at 60.5 (52 to 69), a difference of 0.5 (3 below to 4 above).
+  That fits an ACM arm that never uses its tools.
+- **The two switches have no clear effect on the score:** 62.5 for both arms together against 59.5 before, +3.0 (1 below to 7 above).
+  ReAct alone went up more than luck usually gives (2.8 SD), ACM went down by 1 SD, and both got the same two changes.
+- **Both arms are about 10 points above the paper** over four runs, and the ranges stay just above 48.9 and 50.8. This is the main open gap.
+- **The run is valid.** The code did not change between the build and the end of the run. The job ran 02:06 to 04:22, 5 minutes after the last git command before it
+  and over 2 hours before the next one. No errors in the logs. The prompts differ from the older seeds only in the reworded rule.
 - **Long tasks are still the weak spot:** below 64k tokens 98 of 129 runs are solved (76%), above it 27 of 71 (38%).
 - **ReAct moved closer to the paper on calls:** 13 fewer calls per task than before (95% range over tasks 3 to 24 fewer). It is one seed,
   so this can still be partly chance.
@@ -2136,3 +2142,73 @@ all 200 were graded on Klone with 0 infrastructure failures. "Before" is the mea
 - **The editor is used on its own:** 1,142 calls in ReAct and 1,036 in ACM, mostly views, and 95% of the edits work.
 - One ReAct task (`sympy-12419`) ran out of context at 125k tokens and submitted nothing.
 
+## How the outcomes moved over the week, both arms together (Dec 23 2026, for the advisor update)
+
+Same 100 tasks at 128k, coded with `scripts/code_failures.py`. Data: `results/advisor_update_dec23.json`, figures: `scripts/make_update_figs.py`.
+
+| % of runs | resolved | no patch | wrong patch | broke existing |
+|---|---|---|---|---|
+| 1 starting point (660082, 200 runs) | 46.5 | 22.5 | 22 | 9 |
+| 2 + past reasoning (662057, 200) | 49.5 | 24.5 | 18.5 | 7.5 |
+| 3 + new seed every step (668716, 200) | 62 | 7 | 22.5 | 8.5 |
+| 4 + harness fixes (676150/1/2, 600) | 59.5 | 7.2 | 24 | 9.3 |
+| 5 + editor and neutral rule (680340, 200) | 62.5 | 7 | 24.5 | 6 |
+
+- The runs that used to end with no patch are the ones that now get solved. The share of wrong patches has barely moved.
+- Loops here count identical tool calls, so ACM is 85, 34 and 14 in steps 1 to 3. Earlier tables count commands and give 84, 33 and 13.
+
+### What prompt caching saved on real runs (Dec 23 2026)
+
+First to last timestamp in the logs, 100 tasks x 2 arms at 128k, $0.90 per GPU-hour.
+
+| run | time | cost |
+|---|---|---|
+| before caching (655675, stopped) | 11.7 h for 100 of 200 task runs, so about 23 h in full (estimate) | about $21 (estimate) |
+| step 1, caching on (660082) | 5.3 h | $4.8 |
+| step 2, past reasoning (662057) | 3.3 h | $3.0 |
+| step 3, new seed every step (668716) | 2.3 h | $2.0 |
+| step 5, editor and neutral rule (680340) | 2.3 h | $2.0 |
+
+- Caching alone is the step from about 23 h to 5.3 h. The further drop comes with shorter runs, as the agent loops less.
+- Caching does not lower the number of agent steps. It lets the server reuse 99% of each prompt instead of reading it again.
+
+## Is ReAct different from untrained ACM? Ours and the paper's (Dec 26 2026)
+
+`scripts/compare_react_acm.py`: runs 676150/1/2 and 680340, 100 tasks each, 128k. 95% ranges from resampling tasks.
+
+| four runs per arm | ReAct | ACM | ACM minus ReAct |
+|---|---|---|---|
+| Pass@1 | 60.0 | 60.5 | +0.5 (-2.8 to +3.8) |
+| tool calls | 95.1 | 85.2 | -9.9 (-17.4 to -2.8), but -1.2 (-11.7 to +9.5) in the final setup alone |
+| peak tokens (k) | 57.7 | 54.9 | -2.7 (-6.0 to +0.6) |
+| tasks with a loop | 13.8 | 12.0 | -1.8 (-5.2 to +1.5) |
+| runs that call `manage_context` | 0 | 0 | |
+
+- **Swapping ReAct for ACM changes no more tasks than changing the seed:** 16.6 of 100 tasks flip between the arms, 16.7 between two seeds
+  of the same arm (step 4 runs).
+- **The paper (Table 2, SWE-bench Verified):** Pass@1 0.489 and 0.508 (+1.9 points), calls 74.7 and 77.6, peak 59k and 46k (-22%).
+  With our flip rate, one run on 500 tasks gives the Pass@1 gap a 95% margin of about +/-3.6 points, and four runs about +/-1.8. The
+  paper states neither tasks nor trials for SWE-bench. So the peak is the only clear difference, and it is the one we do not reproduce
+  (final setup: ACM 59k, 53k to 66k).
+- **Where the limit matters at 128k:** 15% of the 800 runs pass 115k. **Corrected Dec 27:** the 64k stop point is 54k of real context, not
+  62k, because the harness keeps 8,192 tokens free for the reply. 311 runs (39%) pass 54k. Those are solved 111 times (36%), the others 76%
+  of the time. So a 64k budget puts at most about 14 points of Pass@1 at risk (111 of 800), which is also the room a memory method has.
+
+## Setting up 64k: what we kept, what we fixed (Dec 27 2026)
+
+Counted over the same 800 runs at 128k (71,389 replies).
+
+| setting | how often it matters | decision |
+|---|---|---|
+| reply limit 8,192 (paper 16,384) | 72 replies (0.1%), 13 of 800 tasks | keep. At 64k, 16,384 would move the stop point from 54k to 46k and the share of runs that reach it from 39% to 49% |
+| command limit 60 s (paper 300 s) | 73 commands, 37 of 800 tasks | keep, so 64k and 128k differ only in the budget |
+
+Two gaps that would have skewed the comparison between arms, both behind switches:
+- **`SALVAGE_CONTEXT=1`:** at 64k only 3.3k tokens separate the stop message from the length vLLM rejects. A long reply or output can jump
+  past both, and the run then ended with no patch. 9 of the 800 runs would do so at 64k. In the old 64k runs it hit mask 5, ReAct 4, ACM 3 and
+  summarize 0 times out of 297. Now the current changes are submitted, as at every other limit.
+- **Summarizer seed (part of `SEED_PER_STEP`):** a retry after an unusable summary used the same seed, so it tended to give the same text. In the
+  old 64k runs 14 of 572 summaries stayed unusable. Each summarizer call now gets its own seed.
+
+`scripts/test_64k.py` runs all four arms with every switch on: 16 of 16 checks pass on this Mac with a stand-in for mini-swe-agent. The real
+package and the real model are still to be tested on Tillicum. `scripts/check_run.py` checks a finished run.

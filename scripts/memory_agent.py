@@ -72,6 +72,11 @@ SUBMIT_STAGED = os.environ.get("SUBMIT_STAGED", "0") == "1"
 SALVAGE_FORMAT = os.environ.get("SALVAGE_FORMAT", "0") == "1"
 SAVE_OUTPUT_CAP = int(os.environ.get("SAVE_OUTPUT_CAP") or 0)
 
+# SALVAGE_CONTEXT=1: when one step jumps past the stop point and the server rejects the prompt, submit the current
+#   changes, as at the other limits. Before, the patch was lost. At 64k the gap between the two is only 3.3k tokens, so
+#   about 1 run in 100 is hit, and not equally per arm (old 64k runs: mask 5, ReAct 4, ACM 3, summarize 0 of 297).
+SALVAGE_CONTEXT = os.environ.get("SALVAGE_CONTEXT", "0") == "1"
+
 # Two steps towards the ACM paper's setup (report.md, Dec 23). Both off by default, both apply to every arm.
 # ANY_TOOL_RULE=1: mini-swe-agent's prompt demands "AT LEAST ONE bash tool call" in every reply, so a reply that only
 #   calls manage_context breaks it. The rule becomes "at least one tool call" (patch_tool_rule).
@@ -701,7 +706,7 @@ class MemoryAgent(DefaultAgent):
             _install_memory_tools(model, self._extra_tools)
         self.mask_window = mask_window
         self._n_masked = 0        # A4: observations replaced by the placeholder
-        self._submit_via = None   # v2.1: submit_patch | sentinel | stop_forced | step_limit | time_limit | format_error
+        self._submit_via = None   # v2.1: submit_patch | sentinel | stop_forced | step_limit | time_limit | format_error | context_limit
         self._base_commit = None  # SUBMIT_STAGED: the commit the task starts from
         self._plain_diff_chars = None   # SUBMIT_STAGED: size of the patch plain `git diff` would have given
         self._staged_changed_patch = None
@@ -735,6 +740,7 @@ class MemoryAgent(DefaultAgent):
         self._obs_tokens = []             # size of every observation fed back
         self._mem_op_usage = [0, 0]       # tokens the summarizer + retrieval calls cost
         self._mem_op_calls = 0
+        self._mem_seeds = 0               # SEED_PER_STEP: summarizer / retrieval calls seeded so far
         self._pending_edit: dict | None = None
         self._last_mc_end = 2             # A3: start of the next compressible range
         self._calibrated = False          # log token-count vs vLLM prompt_tokens once
@@ -925,6 +931,9 @@ class MemoryAgent(DefaultAgent):
         a single user message, same model and sampling as the agent."""
         kwargs = dict(self.model.config.model_kwargs)
         kwargs.pop("parallel_tool_calls", None)
+        if SEED_PER_STEP:   # with one fixed seed, the retry after an unusable summary returns the same text again
+            self._mem_seeds += 1
+            kwargs["seed"] = step_seed(self._base_seed, 500_000 + self._mem_seeds)   # above any agent step's seed
         resp = litellm.completion(model=self.model.config.model_name,
                                   messages=[{"role": "user", "content": prompt}], **kwargs)
         self._note_mem_op(resp)
@@ -1520,6 +1529,11 @@ class MemoryAgent(DefaultAgent):
                 self.add_messages(*e.messages)
                 self._submit_diff("format_error")
             raise
+        except litellm.exceptions.ContextWindowExceededError:
+            if SALVAGE_CONTEXT and self.v21:
+                self.logger.warning("[v2.1] the server rejected the prompt as too long — harness submits git diff")
+                self._submit_diff("context_limit")
+            raise
         pt, ct = self._last_usage or (None, None)
         self._last_usage = None
         self.mem_steps.append({
@@ -1551,7 +1565,7 @@ class MemoryAgent(DefaultAgent):
             "seed_per_step": SEED_PER_STEP,
             "harness_fixes": {"no_internet": os.environ.get("NO_INTERNET") == "1",
                               "keep_tmp": os.environ.get("KEEP_TMP") == "1", "submit_staged": SUBMIT_STAGED,
-                              "salvage_format": SALVAGE_FORMAT, "save_output_cap": SAVE_OUTPUT_CAP},
+                              "salvage_format": SALVAGE_FORMAT, "salvage_context": SALVAGE_CONTEXT, "save_output_cap": SAVE_OUTPUT_CAP},
             "any_tool_rule": ANY_TOOL_RULE,
             "edit_tool": USE_EDIT_TOOL,
             "edit_ops": dict(self._edit_ops),
