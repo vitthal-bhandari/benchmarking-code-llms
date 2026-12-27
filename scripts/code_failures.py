@@ -33,6 +33,7 @@ NAMES = {"NO PATCH": ["loop_before_edit", "no_edit", "edit_lost"],
          "WRONG PATCH": ["wrong_file", "wrong_logic", "partial_fix"],
          "BROKE EXISTING": ["broke_not_fixed", "fixed_but_broke"]}
 ENDS = {"stop_forced": "harness_context", "step_limit": "harness_steps", "time_limit": "harness_time", "format_error": "crash",
+        "context_limit": "harness_context",
         None: "crash"}
 
 

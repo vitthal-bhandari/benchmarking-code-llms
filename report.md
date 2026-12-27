@@ -2212,3 +2212,32 @@ Two gaps that would have skewed the comparison between arms, both behind switche
 
 `scripts/test_64k.py` runs all four arms with every switch on: 16 of 16 checks pass on this Mac with a stand-in for mini-swe-agent. The real
 package and the real model are still to be tested on Tillicum. `scripts/check_run.py` checks a finished run.
+
+**Smoke test on Tillicum (job 706268, 4 long tasks per arm, seed 1): both arms work with the real model.** All switches on, all 8 tasks ended with
+a submission.
+- Summarize: 10 summaries in 4 tasks, 54.6k down to 5.4k tokens on average, none unusable. 206 calls and 20 minutes per task, 1 task at the
+  500-step limit, 0 empty patches.
+- Mask: 740 outputs hidden, but 3 of 4 tasks were still told to stop at the limit. 196 calls and 14 minutes per task, 2 empty patches. In both
+  (django-11885, sympy-19040) the log shows no editor edit, no `sed -i` and no git undo, so the model most likely never changed a file: no
+  sign of a lost patch.
+
+## Are the 64k, 128k and paper numbers comparable? (Dec 27 2026)
+
+**Between our own runs: yes, once the 128k grid is filled in.** `scripts/final_setup.sh` now holds the settings for both budgets. A stand-in `sbatch`
+showed that a 64k and a 128k job receive the same values except the context limit and the 95% point. Same tasks, model, sampling and grader.
+What is left:
+- **680340 (128k, seed 1) ran without `SALVAGE_CONTEXT`.** It would have changed one run: ReAct on sympy-12419, which had two edits and lost its patch.
+  Worth at most 1 point in that seed and 0.3 in the 3-seed mean.
+- **Arms are paired differently in the jobs** (64k: ReAct + summarize, 128k: ReAct + ACM). Load can change how often a command hits 60 s. Check the
+  timeout counts per run afterwards.
+- **The 500-step limit cuts long runs.** It can hit summarize more, because summaries let a run continue. Report the share per arm.
+- **The three earlier 128k seeds (676150/1/2) stay out of this table:** they have no editor and the old tool rule.
+
+**Against the paper: roughly comparable, only for ReAct and ACM, only at 128k.** Remaining differences: sampling (ours 0.6 / 0.95, theirs probably 1.0 /
+1.0), tasks (our stratified 100, theirs not stated), task prompt (theirs not published), reply limit, command limit, step limit, and the token marker, which
+their ReAct also gets. The switch for it (`MARKER_ALL_ARMS`) exists since Nov 18, but the decision was left
+pending and it is off in every run of this grid. The marker looks harmless: our ACM has it and ties ReAct. Our summarize differs from the paper's summary agent (we keep the last 3
+turns and trigger at 95%), and the paper has no masking arm.
+
+**Failures in the final 128k setup so far (680340, 75 of 200 runs):** 49 wrong patch (34 of them right file, wrong logic), 14 no patch, 12 broke existing
+code. `scripts/code_failures.py` now counts the new `context_limit` ending as the harness, not the model.

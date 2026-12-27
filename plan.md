@@ -1551,7 +1551,13 @@ each other. One 100-task run is about 170 MB loose, 10 MB in git and 3 to 4 MB a
 2. **All three seeds at once (Dec 27), so 64k is run only once:** `for s in 1 2 3; do bash scripts/run_64k.sh full $s; done`. Four arms x 100 tasks x
    3 seeds = 1,200 runs in 6 jobs of two arms (same CPU load as 680340). Estimate 2 to 4 h per job, 12 to 24 GPU-hours, $11 to $22; limit 8 h per
    job, $43. Basis: 128k task times cut at 54k, and summarize / mask taking 1.8 to 2 times as long as ReAct in the old 64k runs.
+   **Started Dec 27: jobs 709711 to 709716.** By submission order 709711/13/15 are ReAct + summarize (seeds 1, 2, 3) and 709712/14/16 ACM + mask.
 3. Score all 12 on Klone. These become the fixed 64k baselines: a later idea (ACM+) is one new arm with the same settings, not a rerun.
+   Then code the failures of all four arms with the codebook.
+   **Decided Dec 27: fill in 128k too, now.** `bash scripts/run_128k.sh`: ReAct + ACM seeds 2 and 3, summarize + mask seeds 1 to 3. 5 jobs, 1,000 runs.
+   Estimate 12 to 22 GPU-hours, $11 to $20; limit $36. Result: 4 arms x 2 budgets x 3 seeds x 100 tasks, 2,400 runs.
+   **Codebook (suggested):** develop on seed 1 only, starting with 680340, then add seed 1 of the new runs. Freeze the definitions, two people label a
+   sample for kappa, then code seeds 2 and 3 with the frozen version. Main gap: "wrong logic" is 34 of 75 failures and does not say why.
 4. Compression probe on contexts from these runs, where compression is actually needed.
 
 Question it answers: does any memory method beat plain ReAct when the budget is tight? At most about 14 points are at stake.

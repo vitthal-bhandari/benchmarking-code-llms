@@ -11,16 +11,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 MODE="${1:?usage: run_64k.sh smoke|full [seed]}"; export SEED="${2:-1}"
-export PASS_REASONING=1 SEED_PER_STEP=1 PREFIX_CACHE=1 TESTBED_ENV=1 NO_INTERNET=1 KEEP_TMP=1
-export SUBMIT_STAGED=1 SALVAGE_FORMAT=1 SALVAGE_CONTEXT=1 SAVE_OUTPUT_CAP=200000 ANY_TOOL_RULE=1 EDIT_TOOL=1
-export PACK=1 HARNESS=v2.1 STEP_LIMIT=500 TASK_TIME_LIMIT=9000 WORKERS=8
-export SWEBENCH_SIF_DIR="${SWEBENCH_SIF_DIR:-/gpfs/scrubbed/$USER/swebench_sif}"
+[ "$MODE" = smoke ] && TIME_LIMIT="${TIME_LIMIT:-2:00:00}"
+source scripts/final_setup.sh
 CFG=configs/models/qwen35-9b.env     # 65,536 context, 8,192 per reply, stop or summarize at 62,259 including the reply
-NAME=qwen35-9b-v2.1env-pc-rs-ss-hf-tr-ed-sc
+NAME=qwen35-9b-$SETUP
 case "$MODE" in
-  smoke) export INSTANCE_FILE=configs/smoke_64k_4.txt TIME_LIMIT="${TIME_LIMIT:-2:00:00}" OUTPUT_DIR="runs/smoke_${NAME}_@ARM@_s${SEED}_tillicum"
+  smoke) export INSTANCE_FILE=configs/smoke_64k_4.txt OUTPUT_DIR="runs/smoke_${NAME}_@ARM@_s${SEED}_tillicum"
          bash scripts/launch_arms.sh "$CFG" summarize mask ;;
-  full)  export INSTANCE_FILE=configs/verified_strat_100.txt TIME_LIMIT="${TIME_LIMIT:-8:00:00}" OUTPUT_DIR="runs/${NAME}_@ARM@_s${SEED}_tillicum"
+  full)  export INSTANCE_FILE=configs/verified_strat_100.txt OUTPUT_DIR="runs/${NAME}_@ARM@_s${SEED}_tillicum"
          bash scripts/launch_arms.sh "$CFG" none summarize
          bash scripts/launch_arms.sh "$CFG" acm mask ;;
   *) echo "smoke or full" >&2; exit 1 ;;
