@@ -2057,7 +2057,8 @@ but says independent users may work with their own chosen tools. We stay on `f06
   (which the prompt asks for by name) and 0 memory calls. Our earlier audit missed this rule.
 - **Only the text asks for bash, not the code.** Our parser accepts a reply that only calls `manage_context` (tested). The wording is in
   two lines of the task prompt and three lines of the error message the model gets after an invalid reply.
-- **This is a likely cause, not a proven one.** The rule was also there in older runs where the tool was used in 6 of 297 and 2 of
+- **Tested later the same day: it is not enough.** Changing the wording gave 0 calls again (next section).
+- **What we thought before the test: a likely cause, not a proven one.** The rule was also there in older runs where the tool was used in 6 of 297 and 2 of
   100 tasks, so it does not fully block it. It needs a test.
 - **Room for compression to help:** ACM runs that stay below 64k tokens are solved 165 of 223 times (74%), those above 64k 19 of 77
   (25%). 29 of the 32 ACM loops are above 64k. Harder tasks are also longer, so compression can win back only part of that gap.
@@ -2081,3 +2082,162 @@ the paper's 48.9 (by 4, 10 and 12), but they share the same 100 tasks, so an eas
   and the container.
 - The failure coder would have counted five editor calls in a row as a loop, as it only kept the tool's name. Fixed in `analyze_v21.py`.
 - Another small difference: our commands stop after 60 seconds, the paper's after 300. 30 of the 600 runs hit that limit (58 commands).
+
+## Test: neutral tool rule and file editor, 14 long tasks (Dec 23 2026, jobs 680117 and 680118)
+
+ACM, seed 1, the 14 tasks that passed 64k tokens in all three earlier seeds. T1 changes only the prompt rule. T2 also adds the paper's
+file editor. All 28 runs finished, switches and isolation correct. About 1 GPU-hour, $1. Not scored: 14 tasks cannot show a difference.
+
+| 14 tasks | old s1 | old s2 | old s3 | T1 (rule) | T2 (rule + editor) |
+|---|---|---|---|---|---|
+| **`manage_context` calls** | 0 | 0 | 0 | **0** | **0** |
+| tasks with an exact loop | 4 | 4 | 6 | 5 | 5 |
+| tool calls, mean | 165 | 148 | 156 | 122 | 112 |
+| peak tokens, mean | 100k | 100k | 99k | 86k | 82k |
+| reached the 95% stop | 4 | 8 | 6 | 5 | 5 |
+| empty patches | 1 | 3 | 4 | 1 | 3 |
+
+- **The bash wording is not what stops compression.** 0 of 28 runs called the tool, so the true rate is probably below about 11%.
+  20 of the 28 went past 64k tokens and 10 reached the 95% stop.
+- **The zero is not a delivery bug.** The real prompts hold the memory text and tools (845 tokens more than ReAct in the old runs), and
+  the marker (13 to 14 extra tokens on 98% of steps). The model never mentions context, tokens or compression in its own text.
+- **It does pick up a new tool when it is useful for the task.** All 14 T2 tasks used the editor without being told to: 172 views and 58
+  edits, 51 of them successful. Bash edits of the repo fell from 149 to 86. So the model reads its tool list. It does not see a reason
+  to manage its context.
+- **Loops do not change:** 14 of 42 before (33%), 5 of 14 in both tests (36%). All of them are repeated bash commands, none is an editor call.
+- **Fewer calls and tokens may be chance.** We chose these tasks because they were long before, so they tend to be shorter in a new run.
+
+## Replication run with the neutral rule and the file editor (Dec 23 2026, job 680340)
+
+Seed 1, the same 100 tasks, ReAct and ACM, both new switches on. All 200 tasks finished with the right switches and isolation, and
+all 200 were graded on Klone with 0 infrastructure failures. "Before" is the mean of the three seeds with the harness fixes but without the two switches.
+
+| mean of 100 tasks | ReAct before | ReAct now | paper ReAct | ACM before | ACM now | paper ACM |
+|---|---|---|---|---|---|---|
+| Pass@1 | 57.7 | **67** | 48.9 | 61.3 | **58** | 50.8 |
+| tool calls | 98.3 | **85** | 74.7 | 85.5 | **84** | 77.6 |
+| peak tokens | 57.6k | **58k** | 59k | 53.4k | **59k** | 46k |
+| `manage_context` calls | - | - | | 0 | **0** | not reported for SWE-bench |
+| tasks with an exact loop | 14.3 | **12** | | 10.7 | **16** | |
+| empty patches | 8.3 | **6** | | 6.0 | **8** | |
+
+- **ReAct scores 67, which is 18 points above the paper** (95% range over tasks 57 to 76) and 9 above our earlier seeds (3 to 16). ACM scores
+  58, which is 7 above the paper (48 to 68) and 3 below our earlier seeds (10 below to 3 above).
+- **ReAct leads ACM by 9 points in this run, but not over all runs.** From how often each task flips between our six earlier runs, one
+  score moves by about 3 points (SD) by luck, and a gap between two single runs by about 4. The ACM minus ReAct gaps so far are +10, 0, +1
+  and -9. Over all four runs per arm, ReAct is at 60.0 (52 to 68) and ACM at 60.5 (52 to 69), a difference of 0.5 (3 below to 4 above).
+  That fits an ACM arm that never uses its tools.
+- **The two switches have no clear effect on the score:** 62.5 for both arms together against 59.5 before, +3.0 (1 below to 7 above).
+  ReAct alone went up more than luck usually gives (2.8 SD), ACM went down by 1 SD, and both got the same two changes.
+- **Both arms are about 10 points above the paper** over four runs, and the ranges stay just above 48.9 and 50.8. This is the main open gap.
+- **The run is valid.** The code did not change between the build and the end of the run. The job ran 02:06 to 04:22, 5 minutes after the last git command before it
+  and over 2 hours before the next one. No errors in the logs. The prompts differ from the older seeds only in the reworded rule.
+- **Long tasks are still the weak spot:** below 64k tokens 98 of 129 runs are solved (76%), above it 27 of 71 (38%).
+- **ReAct moved closer to the paper on calls:** 13 fewer calls per task than before (95% range over tasks 3 to 24 fewer). It is one seed,
+  so this can still be partly chance.
+- **ACM did not move closer.** Calls are the same and peak tokens are 6k higher (2k to 11k), which is further from the paper's 46k. It still
+  never compresses, so it has no way to get below ReAct. ACM and ReAct now have the same calls and peak.
+- **The switches do not change loops:** 28 of 200 tasks now (14%) against 75 of 600 before (12.5%). All 28 are repeated bash commands. 27 of the
+  28 happen in tasks that pass 64k tokens.
+- **The editor is used on its own:** 1,142 calls in ReAct and 1,036 in ACM, mostly views, and 95% of the edits work.
+- One ReAct task (`sympy-12419`) ran out of context at 125k tokens and submitted nothing.
+
+## How the outcomes moved over the week, both arms together (Dec 23 2026, for the advisor update)
+
+Same 100 tasks at 128k, coded with `scripts/code_failures.py`. Data: `results/advisor_update_dec23.json`, figures: `scripts/make_update_figs.py`.
+
+| % of runs | resolved | no patch | wrong patch | broke existing |
+|---|---|---|---|---|
+| 1 starting point (660082, 200 runs) | 46.5 | 22.5 | 22 | 9 |
+| 2 + past reasoning (662057, 200) | 49.5 | 24.5 | 18.5 | 7.5 |
+| 3 + new seed every step (668716, 200) | 62 | 7 | 22.5 | 8.5 |
+| 4 + harness fixes (676150/1/2, 600) | 59.5 | 7.2 | 24 | 9.3 |
+| 5 + editor and neutral rule (680340, 200) | 62.5 | 7 | 24.5 | 6 |
+
+- The runs that used to end with no patch are the ones that now get solved. The share of wrong patches has barely moved.
+- Loops here count identical tool calls, so ACM is 85, 34 and 14 in steps 1 to 3. Earlier tables count commands and give 84, 33 and 13.
+
+### What prompt caching saved on real runs (Dec 23 2026)
+
+First to last timestamp in the logs, 100 tasks x 2 arms at 128k, $0.90 per GPU-hour.
+
+| run | time | cost |
+|---|---|---|
+| before caching (655675, stopped) | 11.7 h for 100 of 200 task runs, so about 23 h in full (estimate) | about $21 (estimate) |
+| step 1, caching on (660082) | 5.3 h | $4.8 |
+| step 2, past reasoning (662057) | 3.3 h | $3.0 |
+| step 3, new seed every step (668716) | 2.3 h | $2.0 |
+| step 5, editor and neutral rule (680340) | 2.3 h | $2.0 |
+
+- Caching alone is the step from about 23 h to 5.3 h. The further drop comes with shorter runs, as the agent loops less.
+- Caching does not lower the number of agent steps. It lets the server reuse 99% of each prompt instead of reading it again.
+
+## Is ReAct different from untrained ACM? Ours and the paper's (Dec 26 2026)
+
+`scripts/compare_react_acm.py`: runs 676150/1/2 and 680340, 100 tasks each, 128k. 95% ranges from resampling tasks.
+
+| four runs per arm | ReAct | ACM | ACM minus ReAct |
+|---|---|---|---|
+| Pass@1 | 60.0 | 60.5 | +0.5 (-2.8 to +3.8) |
+| tool calls | 95.1 | 85.2 | -9.9 (-17.4 to -2.8), but -1.2 (-11.7 to +9.5) in the final setup alone |
+| peak tokens (k) | 57.7 | 54.9 | -2.7 (-6.0 to +0.6) |
+| tasks with a loop | 13.8 | 12.0 | -1.8 (-5.2 to +1.5) |
+| runs that call `manage_context` | 0 | 0 | |
+
+- **Swapping ReAct for ACM changes no more tasks than changing the seed:** 16.6 of 100 tasks flip between the arms, 16.7 between two seeds
+  of the same arm (step 4 runs).
+- **The paper (Table 2, SWE-bench Verified):** Pass@1 0.489 and 0.508 (+1.9 points), calls 74.7 and 77.6, peak 59k and 46k (-22%).
+  With our flip rate, one run on 500 tasks gives the Pass@1 gap a 95% margin of about +/-3.6 points, and four runs about +/-1.8. The
+  paper states neither tasks nor trials for SWE-bench. So the peak is the only clear difference, and it is the one we do not reproduce
+  (final setup: ACM 59k, 53k to 66k).
+- **Where the limit matters at 128k:** 15% of the 800 runs pass 115k. **Corrected Dec 27:** the 64k stop point is 54k of real context, not
+  62k, because the harness keeps 8,192 tokens free for the reply. 311 runs (39%) pass 54k. Those are solved 111 times (36%), the others 76%
+  of the time. So a 64k budget puts at most about 14 points of Pass@1 at risk (111 of 800), which is also the room a memory method has.
+
+## Setting up 64k: what we kept, what we fixed (Dec 27 2026)
+
+Counted over the same 800 runs at 128k (71,389 replies).
+
+| setting | how often it matters | decision |
+|---|---|---|
+| reply limit 8,192 (paper 16,384) | 72 replies (0.1%), 13 of 800 tasks | keep. At 64k, 16,384 would move the stop point from 54k to 46k and the share of runs that reach it from 39% to 49% |
+| command limit 60 s (paper 300 s) | 73 commands, 37 of 800 tasks | keep, so 64k and 128k differ only in the budget |
+
+Two gaps that would have skewed the comparison between arms, both behind switches:
+- **`SALVAGE_CONTEXT=1`:** at 64k only 3.3k tokens separate the stop message from the length vLLM rejects. A long reply or output can jump
+  past both, and the run then ended with no patch. 9 of the 800 runs would do so at 64k. In the old 64k runs it hit mask 5, ReAct 4, ACM 3 and
+  summarize 0 times out of 297. Now the current changes are submitted, as at every other limit.
+- **Summarizer seed (part of `SEED_PER_STEP`):** a retry after an unusable summary used the same seed, so it tended to give the same text. In the
+  old 64k runs 14 of 572 summaries stayed unusable. Each summarizer call now gets its own seed.
+
+`scripts/test_64k.py` runs all four arms with every switch on: 16 of 16 checks pass on this Mac with a stand-in for mini-swe-agent. The real
+package and the real model are still to be tested on Tillicum. `scripts/check_run.py` checks a finished run.
+
+**Smoke test on Tillicum (job 706268, 4 long tasks per arm, seed 1): both arms work with the real model.** All switches on, all 8 tasks ended with
+a submission.
+- Summarize: 10 summaries in 4 tasks, 54.6k down to 5.4k tokens on average, none unusable. 206 calls and 20 minutes per task, 1 task at the
+  500-step limit, 0 empty patches.
+- Mask: 740 outputs hidden, but 3 of 4 tasks were still told to stop at the limit. 196 calls and 14 minutes per task, 2 empty patches. In both
+  (django-11885, sympy-19040) the log shows no editor edit, no `sed -i` and no git undo, so the model most likely never changed a file: no
+  sign of a lost patch.
+
+## Are the 64k, 128k and paper numbers comparable? (Dec 27 2026)
+
+**Between our own runs: yes, once the 128k grid is filled in.** `scripts/final_setup.sh` now holds the settings for both budgets. A stand-in `sbatch`
+showed that a 64k and a 128k job receive the same values except the context limit and the 95% point. Same tasks, model, sampling and grader.
+What is left:
+- **680340 (128k, seed 1) ran without `SALVAGE_CONTEXT`.** It would have changed one run: ReAct on sympy-12419, which had two edits and lost its patch.
+  Worth at most 1 point in that seed and 0.3 in the 3-seed mean.
+- **Arms are paired differently in the jobs** (64k: ReAct + summarize, 128k: ReAct + ACM). Load can change how often a command hits 60 s. Check the
+  timeout counts per run afterwards.
+- **The 500-step limit cuts long runs.** It can hit summarize more, because summaries let a run continue. Report the share per arm.
+- **The three earlier 128k seeds (676150/1/2) stay out of this table:** they have no editor and the old tool rule.
+
+**Against the paper: roughly comparable, only for ReAct and ACM, only at 128k.** Remaining differences: sampling (ours 0.6 / 0.95, theirs probably 1.0 /
+1.0), tasks (our stratified 100, theirs not stated), task prompt (theirs not published), reply limit, command limit, step limit, and the token marker, which
+their ReAct also gets. The switch for it (`MARKER_ALL_ARMS`) exists since Nov 18, but the decision was left
+pending and it is off in every run of this grid. The marker looks harmless: our ACM has it and ties ReAct. Our summarize differs from the paper's summary agent (we keep the last 3
+turns and trigger at 95%), and the paper has no masking arm.
+
+**Failures in the final 128k setup so far (680340, 75 of 200 runs):** 49 wrong patch (34 of them right file, wrong logic), 14 no patch, 12 broke existing
+code. `scripts/code_failures.py` now counts the new `context_limit` ending as the harness, not the model.
